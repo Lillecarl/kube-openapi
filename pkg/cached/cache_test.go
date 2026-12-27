@@ -22,11 +22,13 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"weak"
 
 	"k8s.io/kube-openapi/pkg/cached"
 )
@@ -720,6 +722,43 @@ func TestLastSuccessEtag(t *testing.T) {
 	}
 	if result != true {
 		t.Fatal(`expected "true", got "false"`)
+	}
+}
+
+func TestLastSuccessServesMostRecent(t *testing.T) {
+	lastSuccess := &cached.LastSuccess[int]{}
+	lastSuccess.Store(cached.Static(1, "etag1"))
+	lastSuccess.Get()
+	lastSuccess.Store(cached.Static(2, "etag2"))
+	lastSuccess.Get()
+	lastSuccess.Store(cached.Result[int]{Err: errors.New("source error")})
+	result, etag, err := lastSuccess.Get()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result != 2 || etag != "etag2" {
+		t.Fatalf(`expected 2 with etag "etag2", got %d with etag %q`, result, etag)
+	}
+}
+
+func TestLastSuccessReleasesReplacedValue(t *testing.T) {
+	type document struct{ data [1 << 20]byte }
+	for _, newEtag := range []string{"etag1", "etag2"} {
+		t.Run(newEtag, func(t *testing.T) {
+			lastSuccess := &cached.LastSuccess[*document]{}
+			first := &document{}
+			old := weak.Make(first)
+			lastSuccess.Store(cached.Static(first, "etag1"))
+			first = nil
+			lastSuccess.Get()
+			lastSuccess.Store(cached.Static(&document{}, newEtag))
+			lastSuccess.Get()
+			runtime.GC()
+			if old.Value() != nil {
+				t.Error("the replaced value is still reachable")
+			}
+			runtime.KeepAlive(lastSuccess)
+		})
 	}
 }
 
