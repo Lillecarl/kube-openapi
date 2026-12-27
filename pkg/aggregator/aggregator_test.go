@@ -2424,6 +2424,33 @@ func TestMergedGVKs(t *testing.T) {
 	}
 }
 
+func TestMergeSpecsGVKsDoesNotMutateSource(t *testing.T) {
+	parse := func(kind string) *spec.Swagger {
+		extension := ""
+		if kind != "" {
+			extension = fmt.Sprintf(`,"x-kubernetes-group-version-kind":[{"group":"g","kind":%q,"version":"v1"}]`, kind)
+		}
+		s := &spec.Swagger{}
+		if err := s.UnmarshalJSON([]byte(fmt.Sprintf(`{"paths":{"/%s":{}},"definitions":{"A":{"type":"object"%s}}}`, kind, extension))); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	for _, first := range []string{"", "K1"} {
+		sources := []*spec.Swagger{parse(first), parse("K2"), parse("K3")}
+		dest := &spec.Swagger{}
+		for _, source := range sources {
+			if err := MergeSpecs(dest, source); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := len(dest.Definitions["A"].Extensions[gvkKey].([]interface{})); got != 2 && first == "" || got != 3 && first != "" {
+			t.Errorf("first kind %q: expected all kinds, got %d", first, got)
+		}
+		assert.Equal(t, parse(first), sources[0], "unexpected mutation of the first source")
+	}
+}
+
 func TestDeepEqualDefinitionsModuloGVKs(t *testing.T) {
 	tests := []struct {
 		name  string
