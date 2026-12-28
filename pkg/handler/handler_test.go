@@ -259,7 +259,7 @@ func TestConcurrentReadStaleCache(t *testing.T) {
 }
 
 func TestOpenAPIVersionedServiceGzip(t *testing.T) {
-	// Construct a spec exceeding the 1400-byte defaultMinSize threshold
+	// Construct a spec exceeding the 1400 bytes from which gzip is used
 	paths := map[string]interface{}{}
 	for i := 0; i < 20; i++ {
 		paths[fmt.Sprintf("/api/v1/resource%d", i)] = map[string]interface{}{

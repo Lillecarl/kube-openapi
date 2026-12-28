@@ -41,6 +41,10 @@ type Document struct {
 	sum  string
 }
 
+// minSize is the size from which a response in gzip is worth it: less than that
+// fits into one network packet anyway.
+const minSize = 1400
+
 var writers = sync.Pool{New: func() any { return gzip.NewWriter(nil) }}
 
 // New compresses data. It does not keep data.
@@ -118,7 +122,7 @@ func (d Document) Serve(w http.ResponseWriter, r *http.Request, lastModified tim
 		whole.Header.Del("Range")
 		r = &whole
 	}
-	if d.size < gziphandler.DefaultMinSize || !gziphandler.AcceptsGzip(r) {
+	if d.size < minSize || !gziphandler.AcceptsGzip(r) {
 		http.ServeContent(w, r, "", lastModified, &reader{document: d})
 		return
 	}
@@ -126,48 +130,31 @@ func (d Document) Serve(w http.ResponseWriter, r *http.Request, lastModified tim
 	http.ServeContent(w, r, "", lastModified, bytes.NewReader(d.gzip))
 }
 
-// reader reads the uncompressed content without holding all of it.
+// reader reads the uncompressed content without holding all of it. It is for
+// http.ServeContent, which seeks to the end for the size, and to the start.
 type reader struct {
 	document Document
-	// offset is where the next Read starts, position is where gzip is.
-	offset, position int64
-	gzip             *gzip.Reader
+	gzip     *gzip.Reader
 }
 
 func (r *reader) Seek(offset int64, whence int) (int64, error) {
-	switch whence {
-	case io.SeekCurrent:
-		offset += r.offset
-	case io.SeekEnd:
-		offset += r.document.size
+	r.gzip = nil
+	switch {
+	case offset == 0 && whence == io.SeekStart:
+		return 0, nil
+	case offset == 0 && whence == io.SeekEnd:
+		return r.document.size, nil
 	}
-	if offset < 0 {
-		return 0, errors.New("negative position")
-	}
-	r.offset = offset
-	return offset, nil
+	return 0, errors.New("only the start and the end are possible")
 }
 
 func (r *reader) Read(p []byte) (int, error) {
-	if r.offset >= r.document.size {
-		return 0, io.EOF
-	}
-	if r.gzip == nil || r.offset < r.position {
-		reader, err := gzip.NewReader(bytes.NewReader(r.document.gzip))
-		if err != nil {
-			return 0, err
-		}
-		r.gzip, r.position = reader, 0
-	}
-	if r.offset > r.position {
-		skipped, err := io.CopyN(io.Discard, r.gzip, r.offset-r.position)
-		r.position += skipped
-		if err != nil {
+	// Not before the first Read: many clients have the document already.
+	if r.gzip == nil {
+		var err error
+		if r.gzip, err = gzip.NewReader(bytes.NewReader(r.document.gzip)); err != nil {
 			return 0, err
 		}
 	}
-	n, err := r.gzip.Read(p)
-	r.position += int64(n)
-	r.offset = r.position
-	return n, err
+	return r.gzip.Read(p)
 }

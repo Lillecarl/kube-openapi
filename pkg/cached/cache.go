@@ -243,54 +243,16 @@ func Transform[T, V any](transformerFn func(T, string, error) (V, string, error)
 	}, []Value[T]{source})
 }
 
-// Once calls Value[T].Get() lazily and only once, even in case of an error result.
+// Once calls Value[T].Get() lazily and only once, even in case of an error
+// result. It releases Value[T] then.
 func Once[T any](d Value[T]) Value[T] {
-	return &once[T]{
-		data: d,
-	}
-}
-
-type once[T any] struct {
-	once   sync.Once
-	data   Value[T]
-	result Result[T]
-}
-
-func (c *once[T]) Get() (T, string, error) {
-	c.once.Do(func() {
-		c.result.Value, c.result.Etag, c.result.Err = c.data.Get()
-		// The source is never called again. Release what it holds.
-		c.data = nil
+	get := sync.OnceValue(func() Result[T] {
+		value, etag, err := d.Get()
+		return Result[T]{Value: value, Etag: etag, Err: err}
 	})
-	return c.result.Value, c.result.Etag, c.result.Err
-}
-
-// OnceSuccess calls Value[T].Get() lazily until it succeeds, and keeps that
-// result. It releases the source then. An error is returned but not kept.
-func OnceSuccess[T any](d Value[T]) Value[T] {
-	return &onceSuccess[T]{
-		data: d,
-	}
-}
-
-type onceSuccess[T any] struct {
-	lock   sync.Mutex
-	data   Value[T]
-	result Result[T]
-}
-
-func (c *onceSuccess[T]) Get() (T, string, error) {
-	c.lock.Lock()
-	defer c.lock.Unlock()
-	if c.data != nil {
-		value, etag, err := c.data.Get()
-		if err != nil {
-			return value, etag, err
-		}
-		c.result = Result[T]{Value: value, Etag: etag}
-		c.data = nil
-	}
-	return c.result.Get()
+	return Func(func() (T, string, error) {
+		return get().Get()
+	})
 }
 
 // Replaceable extends the Value[T] interface with the ability to change the
