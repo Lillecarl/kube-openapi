@@ -25,6 +25,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"k8s.io/kube-openapi/pkg/compressed"
 )
 
 func readTestDocument(tb testing.TB) []byte {
@@ -50,7 +52,7 @@ func checkConvert(t *testing.T, converter *protoConverter, json []byte) {
 	if !bytes.Equal(got, want) {
 		t.Errorf("%d bytes differ from the %d bytes of ToProtoBinary", len(got), len(want))
 	}
-	document, err := converter.convert(json)
+	document, err := converter.convert(compressed.New(json))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,6 +87,8 @@ func TestProtoConverterEqualsToProtoBinary(t *testing.T) {
 		{"removed", document},
 		{"minimal", []byte(`{"swagger":"2.0","info":{"title":"t","version":"v"},"paths":{}}`)},
 		{"escaped names", []byte(`{"swagger":"2.0","info":{"title":"t","version":"v"},"\u0070aths":{"/a":{},"\u002fb":{},"\u0078-a":1},"\u0064efinitions":{"a":{"type":"string"}}}`)},
+		{"the same path and definition", []byte(`{"swagger":"2.0","info":{"title":"t","version":"v"},"paths":{"/a":{}},"definitions":{"/a":{}}}`)},
+		{"the same path and definition again", []byte(`{"swagger":"2.0","info":{"title":"t","version":"w"},"paths":{"/a":{}},"definitions":{"/a":{}}}`)},
 		{"empty definitions", []byte(`{"definitions":{},"paths":{},"info":{"title":"t","version":"v"},"swagger":"2.0"}`)},
 		{"other members", []byte(`{"swagger":"2.0","info":{"title":"t","version":"v"},"host":"h","basePath":"/b","schemes":["https"],"consumes":["a"],"produces":["b"],` +
 			`"paths":{` + path + `},"definitions":{` + definition + `},"parameters":{"p":{"name":"p","in":"query","type":"string"}},` +
@@ -130,7 +134,7 @@ func TestProtoConverterRandomChanges(t *testing.T) {
 				step, join(r, paths, "/"), join(r, definitions, ""))
 			if r.Intn(5) == 0 {
 				broken := strings.Replace(json, `"swagger"`, `"unknown"`, 1)
-				if _, err := converter.convert([]byte(broken)); err == nil {
+				if _, err := converter.convert(compressed.New([]byte(broken))); err == nil {
 					t.Fatal("expected an error")
 				}
 			}
@@ -146,7 +150,7 @@ func TestProtoConverterRandomChanges(t *testing.T) {
 func TestProtoConverterReusesMembers(t *testing.T) {
 	document := readTestDocument(t)
 	converter := &protoConverter{}
-	if _, err := converter.convert(document); err != nil {
+	if _, err := converter.convert(compressed.New(document)); err != nil {
 		t.Fatal(err)
 	}
 	parts, err := splitDocument(document)
@@ -179,11 +183,17 @@ func TestProtoConverterErrors(t *testing.T) {
 		`[]`, `{}`, `{"swagger":"2.0","info":{"title":"t","version":"v"},"paths":null}`,
 		`{"swagger":"2.0","info":{"title":"t","version":"v"},"paths":{"/a":{"unknown":1}}}`,
 		`{"swagger":"2.0","info":{"title":"t","version":"v"},"paths":{},"definitions":{"a":{"type":{}}}}`,
+		`{"swagger":"2.0","info":{"title":"t","version":"v"},"paths":{}}:`,
+		`{"swagger":"2.0","info":{"title":"t","version":"v"},"paths":{}}` + "\x00",
 	} {
 		_, want := ToProtoBinary([]byte(json))
-		_, got := converter.convert([]byte(json))
+		_, got := converter.convert(compressed.New([]byte(json)))
 		if fmt.Sprint(want) != fmt.Sprint(got) {
 			t.Errorf("%s: expected error %v, got %v", json, want, got)
+		}
+		// The same error value, so it did not try again.
+		if _, again := converter.convert(compressed.New([]byte(json))); again != got {
+			t.Errorf("%s: expected the same error again, got %v", json, again)
 		}
 	}
 }
@@ -198,10 +208,11 @@ func BenchmarkProtoConverter(b *testing.B) {
 			}
 		}
 	})
+	input := compressed.New(document)
 	b.Run("first", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			if _, err := (&protoConverter{}).convert(document); err != nil {
+			if _, err := (&protoConverter{}).convert(input); err != nil {
 				b.Fatal(err)
 			}
 		}
@@ -210,8 +221,11 @@ func BenchmarkProtoConverter(b *testing.B) {
 		b.ReportAllocs()
 		converter := &protoConverter{}
 		for i := 0; b.Loop(); i++ {
+			b.StopTimer()
 			member := fmt.Sprintf(`"definitions":{"new":{"description":"%d"},`, i)
-			if _, err := converter.convert(bytes.Replace(document, []byte(`"definitions":{`), []byte(member), 1)); err != nil {
+			input := compressed.New(bytes.Replace(document, []byte(`"definitions":{`), []byte(member), 1))
+			b.StartTimer()
+			if _, err := converter.convert(input); err != nil {
 				b.Fatal(err)
 			}
 		}

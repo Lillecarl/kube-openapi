@@ -22,6 +22,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	openapi_v2 "github.com/google/gnostic-models/openapiv2"
@@ -50,18 +51,31 @@ type protoConverter struct {
 	last compressed.Document
 	// members says where the last result holds the member with that hash.
 	members map[memberHash]span
+	// failed is the last document that is not valid, and err its error. Each
+	// request asks again after an error, and an attempt takes longest then.
+	failed string
+	err    error
 }
 
 type memberHash [sha256.Size]byte
 
 type span struct{ start, end int }
 
-// convert returns the same bytes as ToProtoBinary.
-func (c *protoConverter) convert(json []byte) (compressed.Document, error) {
+// convert returns the same bytes as ToProtoBinary, for each document that this
+// accepts.
+func (c *protoConverter) convert(document compressed.Document) (compressed.Document, error) {
+	if c.err != nil && c.failed == document.SHA512() {
+		return compressed.Document{}, c.err
+	}
+	json, err := document.Bytes()
+	if err != nil {
+		return compressed.Document{}, err
+	}
 	result, members, err := c.assemble(json)
 	if err != nil {
 		// This also gives the complete error for a document that is not valid.
 		if result, err = ToProtoBinary(json); err != nil {
+			c.failed, c.err = document.SHA512(), err
 			return compressed.Document{}, err
 		}
 		members = nil
@@ -294,6 +308,9 @@ func splitDocument(json []byte) (*documentParts, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	if _, err := dec.ReadToken(); err != io.EOF {
+		return nil, errors.New("data after the document")
 	}
 	parts.envelope = fmt.Appendf(nil, "{%s}", bytes.Join(envelope, []byte{','}))
 	return parts, nil

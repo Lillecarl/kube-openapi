@@ -91,11 +91,7 @@ func NewOpenAPIServiceDocumentLazy(document cached.Value[compressed.Document]) *
 		if err != nil {
 			return timedSpec{}, "", err
 		}
-		json, err := ts.spec.Bytes()
-		if err != nil {
-			return timedSpec{}, "", err
-		}
-		proto, err := converter.convert(json)
+		proto, err := converter.convert(ts.spec)
 		if err != nil {
 			return timedSpec{}, "", err
 		}
