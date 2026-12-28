@@ -84,6 +84,7 @@ func TestProtoConverterEqualsToProtoBinary(t *testing.T) {
 		{"extension of paths", insert(document, "paths", `"x-a":{"b":[1]}`)},
 		{"removed", document},
 		{"minimal", []byte(`{"swagger":"2.0","info":{"title":"t","version":"v"},"paths":{}}`)},
+		{"escaped names", []byte(`{"swagger":"2.0","info":{"title":"t","version":"v"},"\u0070aths":{"/a":{},"\u002fb":{},"\u0078-a":1},"\u0064efinitions":{"a":{"type":"string"}}}`)},
 		{"empty definitions", []byte(`{"definitions":{},"paths":{},"info":{"title":"t","version":"v"},"swagger":"2.0"}`)},
 		{"other members", []byte(`{"swagger":"2.0","info":{"title":"t","version":"v"},"host":"h","basePath":"/b","schemes":["https"],"consumes":["a"],"produces":["b"],` +
 			`"paths":{` + path + `},"definitions":{` + definition + `},"parameters":{"p":{"name":"p","in":"query","type":"string"}},` +
@@ -160,8 +161,15 @@ func TestProtoConverterReusesMembers(t *testing.T) {
 	if _, err := converter.membersToProto(last, definitionsSchema, broken); err == nil || strings.Contains(err.Error(), "io.k8s") {
 		t.Errorf("expected an error for the new member, got %v", err)
 	}
-	if converted, err := converter.membersToProto(last, definitionsSchema, parts.definitions); err != nil || &converted[0].proto[0] != &last[converter.members[converted[0].hash].start] {
-		t.Errorf("the bytes do not come from the last document, error %v", err)
+	converted, err := converter.membersToProto(last, definitionsSchema, parts.definitions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, member := range converted {
+		place := converter.members[member.hash]
+		if len(member.proto) != place.end-place.start || &member.proto[0] != &last[place.start] {
+			t.Errorf("the bytes of definition %d do not come from the last document", i)
+		}
 	}
 }
 

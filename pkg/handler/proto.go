@@ -22,6 +22,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"strings"
 
 	openapi_v2 "github.com/google/gnostic-models/openapiv2"
 	"google.golang.org/protobuf/encoding/protowire"
@@ -30,8 +31,8 @@ import (
 	"k8s.io/kube-openapi/pkg/compressed"
 )
 
-// maxBatch limits how much JSON is parsed at once. The parsed form takes many
-// times the memory of the JSON.
+// maxBatch limits how much JSON is parsed at once, except for a single member
+// that is larger. The parsed form takes many times the memory of the JSON.
 const maxBatch = 1 << 20
 
 // Field numbers in OpenAPIv2.proto.
@@ -171,12 +172,12 @@ func (c *protoConverter) membersToProto(last []byte, field protowire.Number, mem
 			result[i].proto = last[known.start:known.end]
 			continue
 		}
-		batch = append(batch, i)
-		if size += len(member); size >= maxBatch {
+		if size+len(member) > maxBatch {
 			if err := flush(); err != nil {
 				return nil, err
 			}
 		}
+		batch, size = append(batch, i), size+len(member)
 	}
 	return result, flush()
 }
@@ -237,32 +238,37 @@ func splitDocument(json []byte) (*documentParts, error) {
 		err := dec.SkipValue()
 		return json[start:dec.InputOffset()], err
 	}
-	object := func(read func(name []byte) error) error {
+	object := func(read func(raw []byte, name string) error) error {
 		if token, err := dec.ReadToken(); err != nil {
 			return err
 		} else if token.Kind() != '{' {
 			return errors.New("not an object")
 		}
 		for dec.PeekKind() != '}' {
-			key, err := name()
+			raw, err := name()
 			if err != nil {
 				return err
 			}
-			if err := read(key); err != nil {
+			// A name can be written with escapes.
+			decoded, err := jsontext.AppendUnquote(nil, raw)
+			if err != nil {
+				return err
+			}
+			if err := read(raw, string(decoded)); err != nil {
 				return err
 			}
 		}
 		_, err := dec.ReadToken()
 		return err
 	}
-	err := object(func(key []byte) error {
-		switch string(key) {
-		case `"paths"`:
+	err := object(func(raw []byte, name string) error {
+		switch name {
+		case "paths":
 			// Extensions stay in the envelope.
 			var rest [][]byte
-			if err := object(func(key []byte) error {
-				path, err := member(key)
-				if bytes.HasPrefix(key, []byte(`"/`)) {
+			if err := object(func(raw []byte, name string) error {
+				path, err := member(raw)
+				if strings.HasPrefix(name, "/") {
 					parts.paths = append(parts.paths, path)
 				} else {
 					rest = append(rest, path)
@@ -273,15 +279,15 @@ func splitDocument(json []byte) (*documentParts, error) {
 			}
 			envelope = append(envelope, fmt.Appendf(nil, `"paths":{%s}`, bytes.Join(rest, []byte{','})))
 			return nil
-		case `"definitions"`:
+		case "definitions":
 			envelope = append(envelope, []byte(`"definitions":{}`))
-			return object(func(key []byte) error {
-				definition, err := member(key)
+			return object(func(raw []byte, _ string) error {
+				definition, err := member(raw)
 				parts.definitions = append(parts.definitions, definition)
 				return err
 			})
 		default:
-			value, err := member(key)
+			value, err := member(raw)
 			envelope = append(envelope, value)
 			return err
 		}
