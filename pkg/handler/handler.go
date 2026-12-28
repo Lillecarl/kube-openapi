@@ -85,6 +85,8 @@ func NewOpenAPIServiceDocumentLazy(document cached.Value[compressed.Document]) *
 		}
 		return timedSpec{spec: json, lastModified: time.Now()}, json.SHA512(), nil
 	}, &o.source)
+	// A transformation never runs twice at the same time.
+	converter := &protoConverter{}
 	o.protoCache = cached.Transform(func(ts timedSpec, etag string, err error) (timedSpec, string, error) {
 		if err != nil {
 			return timedSpec{}, "", err
@@ -93,12 +95,12 @@ func NewOpenAPIServiceDocumentLazy(document cached.Value[compressed.Document]) *
 		if err != nil {
 			return timedSpec{}, "", err
 		}
-		proto, err := ToProtoBinary(json)
+		proto, err := converter.convert(json)
 		if err != nil {
 			return timedSpec{}, "", err
 		}
 		// We can re-use the same etag as json because of the Vary header.
-		return timedSpec{spec: compressed.New(proto), lastModified: ts.lastModified}, etag, nil
+		return timedSpec{spec: proto, lastModified: ts.lastModified}, etag, nil
 	}, o.jsonCache)
 	return o
 }

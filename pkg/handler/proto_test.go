@@ -1,0 +1,161 @@
+/*
+Copyright 2026 The Kubernetes Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package handler
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+)
+
+func readTestDocument(tb testing.TB) []byte {
+	tb.Helper()
+	json, err := os.ReadFile("../../test/integration/testdata/aggregator/openapi.json")
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return json
+}
+
+func checkConvert(t *testing.T, converter *protoConverter, json []byte) {
+	t.Helper()
+	want, err := ToProtoBinary(json)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Without the fallback of convert.
+	got, _, err := converter.assemble(json)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("%d bytes differ from the %d bytes of ToProtoBinary", len(got), len(want))
+	}
+	document, err := converter.convert(json)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := document.Bytes(); err != nil || !bytes.Equal(got, want) {
+		t.Errorf("the document differs from ToProtoBinary, error %v", err)
+	}
+}
+
+func TestProtoConverterEqualsToProtoBinary(t *testing.T) {
+	document := readTestDocument(t)
+	path := `"/new/{name}":{"get":{"responses":{"200":{"description":"OK","schema":{"$ref":"#/definitions/new"}}}}}`
+	definition := `"new":{"type":"object","x-kubernetes-group-version-kind":[{"group":"a","kind":"b","version":"c"}],"properties":{"a\u00e9\"":{"type":"string"}}}`
+	insert := func(json []byte, member, value string) []byte {
+		start := fmt.Sprintf("%q:{", member)
+		if !bytes.Contains(json, []byte(start)) {
+			t.Fatalf("no %s", start)
+		}
+		return bytes.Replace(json, []byte(start), []byte(start+value+","), 1)
+	}
+
+	converter := &protoConverter{}
+	added := insert(insert(document, "paths", path), "definitions", definition)
+	for _, step := range []struct {
+		name string
+		json []byte
+	}{
+		{"first", document},
+		{"same", document},
+		{"added", added},
+		{"changed", bytes.Replace(added, []byte(`"description":"OK"`), []byte(`"description":"Fine"`), 1)},
+		{"extension of paths", insert(document, "paths", `"x-a":{"b":[1]}`)},
+		{"removed", document},
+		{"minimal", []byte(`{"swagger":"2.0","info":{"title":"t","version":"v"},"paths":{}}`)},
+		{"empty definitions", []byte(`{"definitions":{},"paths":{},"info":{"title":"t","version":"v"},"swagger":"2.0"}`)},
+		{"other members", []byte(`{"swagger":"2.0","info":{"title":"t","version":"v"},"host":"h","basePath":"/b","schemes":["https"],"consumes":["a"],"produces":["b"],` +
+			`"paths":{` + path + `},"definitions":{` + definition + `},"parameters":{"p":{"name":"p","in":"query","type":"string"}},` +
+			`"responses":{"r":{"description":"d"}},"securityDefinitions":{"s":{"type":"apiKey","in":"header","name":"n"}},"security":[{"s":[]}],` +
+			`"tags":[{"name":"t"}],"externalDocs":{"url":"u"},"x-e":1}`)},
+	} {
+		t.Run(step.name, func(t *testing.T) { checkConvert(t, converter, step.json) })
+	}
+}
+
+// Only new members may be parsed: that is the reason for the converter.
+func TestProtoConverterReusesMembers(t *testing.T) {
+	document := readTestDocument(t)
+	converter := &protoConverter{}
+	if _, err := converter.convert(document); err != nil {
+		t.Fatal(err)
+	}
+	parts, err := splitDocument(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last, err := converter.last.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	broken := append(parts.definitions, []byte(`"broken":{"type":1,"unknown":2}`))
+	if _, err := converter.membersToProto(last, definitionsSchema, broken); err == nil || strings.Contains(err.Error(), "io.k8s") {
+		t.Errorf("expected an error for the new member, got %v", err)
+	}
+	if converted, err := converter.membersToProto(last, definitionsSchema, parts.definitions); err != nil || &converted[0].proto[0] != &last[converter.members[converted[0].hash].start] {
+		t.Errorf("the bytes do not come from the last document, error %v", err)
+	}
+}
+
+func TestProtoConverterErrors(t *testing.T) {
+	converter := &protoConverter{}
+	for _, json := range []string{
+		`[]`, `{}`, `{"swagger":"2.0","info":{"title":"t","version":"v"},"paths":null}`,
+		`{"swagger":"2.0","info":{"title":"t","version":"v"},"paths":{"/a":{"unknown":1}}}`,
+		`{"swagger":"2.0","info":{"title":"t","version":"v"},"paths":{},"definitions":{"a":{"type":{}}}}`,
+	} {
+		_, want := ToProtoBinary([]byte(json))
+		_, got := converter.convert([]byte(json))
+		if fmt.Sprint(want) != fmt.Sprint(got) {
+			t.Errorf("%s: expected error %v, got %v", json, want, got)
+		}
+	}
+}
+
+func BenchmarkProtoConverter(b *testing.B) {
+	document := readTestDocument(b)
+	b.Run("whole document", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, err := ToProtoBinary(document); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("first", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, err := (&protoConverter{}).convert(document); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("one change", func(b *testing.B) {
+		b.ReportAllocs()
+		converter := &protoConverter{}
+		for i := 0; b.Loop(); i++ {
+			member := fmt.Sprintf(`"definitions":{"new":{"description":"%d"},`, i)
+			if _, err := converter.convert(bytes.Replace(document, []byte(`"definitions":{`), []byte(member), 1)); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
