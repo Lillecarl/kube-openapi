@@ -111,6 +111,10 @@ func marshalLazy(openapi cached.Value[*spec3.OpenAPI]) cached.Value[[]byte] {
 			return nil, "", err
 		}
 		json, err := json.Marshal(openapi)
+		if err != nil {
+			// The service hides the error if it has an older document to serve.
+			klog.Errorf("Error serializing the OpenAPI v3 spec: %v", err)
+		}
 		return json, etag, err
 	}, openapi)
 }

@@ -141,6 +141,10 @@ func marshalLazy(swagger cached.Value[*spec.Swagger]) cached.Value[[]byte] {
 			return nil, "", err
 		}
 		json, err := swagger.MarshalJSON()
+		if err != nil {
+			// The service hides the error if it has an older document to serve.
+			klog.Errorf("Error serializing the OpenAPI v2 spec: %v", err)
+		}
 		return json, etag, err
 	}, swagger)
 }

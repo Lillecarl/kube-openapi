@@ -47,11 +47,13 @@ var writers = sync.Pool{New: func() any { return gzip.NewWriter(nil) }}
 func New(data []byte) Document {
 	var buffer bytes.Buffer
 	writer := writers.Get().(*gzip.Writer)
-	defer writers.Put(writer)
 	writer.Reset(&buffer)
 	// Writes to a bytes.Buffer do not fail.
 	_, _ = writer.Write(data)
 	_ = writer.Close()
+	// Otherwise the pool holds the buffer.
+	writer.Reset(io.Discard)
+	writers.Put(writer)
 	return Document{
 		gzip: slices.Clone(buffer.Bytes()),
 		size: int64(len(data)),
@@ -61,6 +63,9 @@ func New(data []byte) Document {
 
 // FromGzip returns the document that data is the gzip form of. It reads all of
 // it once, to check it and to hash the content. It keeps data.
+//
+// Use it only for data of a server that is trusted: a small gzip form can have
+// a very large content, and Bytes returns all of it.
 func FromGzip(data []byte) (Document, error) {
 	reader, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
