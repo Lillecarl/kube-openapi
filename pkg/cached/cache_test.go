@@ -1251,25 +1251,3 @@ func TestThreadSafe(t *testing.T) {
 
 	wg.Wait()
 }
-
-func TestOnceSuccess(t *testing.T) {
-	calls := 0
-	value := cached.OnceSuccess(cached.Func(func() ([]byte, string, error) {
-		calls++
-		if calls == 1 {
-			return nil, "", errors.New("first call")
-		}
-		return []byte("value"), "etag", nil
-	}))
-	if _, _, err := value.Get(); err == nil {
-		t.Error("expected an error")
-	}
-	for range 2 {
-		if got, etag, err := value.Get(); err != nil || string(got) != "value" || etag != "etag" {
-			t.Errorf("unexpected result %q, %q, %v", got, etag, err)
-		}
-	}
-	if calls != 2 {
-		t.Errorf("%d calls, expected 2", calls)
-	}
-}

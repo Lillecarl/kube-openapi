@@ -23,9 +23,7 @@ import (
 	"testing"
 	"weak"
 
-	"k8s.io/kube-openapi/pkg/cached"
 	"k8s.io/kube-openapi/pkg/spec3"
-	"k8s.io/kube-openapi/pkg/validation/spec"
 )
 
 const groupVersion = "apis/apps/v1"
@@ -38,23 +36,6 @@ func get(t *testing.T, o *OpenAPIService) (string, string) {
 		t.Fatalf("unexpected status %d", w.Code)
 	}
 	return w.Body.String(), w.Header().Get("Etag")
-}
-
-func TestUpdateGroupVersionJSONLazy(t *testing.T) {
-	o := NewOpenAPIService()
-	o.UpdateGroupVersion(groupVersion, &spec3.OpenAPI{Version: "3.0", Info: &spec.Info{InfoProps: spec.InfoProps{Title: "a < b"}}})
-	body, etag := get(t, o)
-
-	o.UpdateGroupVersionJSONLazy(groupVersion, cached.Static([]byte(body), "same content"))
-	if jsonBody, jsonEtag := get(t, o); jsonBody != body || jsonEtag != etag {
-		t.Errorf("expected %q with etag %s, got %q with etag %s", body, etag, jsonBody, jsonEtag)
-	}
-
-	const updated = `{"openapi":"3.0","info":{"title":"updated","version":""}}`
-	o.UpdateGroupVersionJSONLazy(groupVersion, cached.Static([]byte(updated), "updated"))
-	if updatedBody, updatedEtag := get(t, o); updatedBody != updated || updatedEtag == etag {
-		t.Errorf("expected %q with a new etag, got %q with etag %s", updated, updatedBody, updatedEtag)
-	}
 }
 
 func TestServiceReleasesParsedSpec(t *testing.T) {

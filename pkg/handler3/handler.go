@@ -74,11 +74,11 @@ type timedSpec struct {
 
 // This type is protected by the lock on OpenAPIService.
 type openAPIV3Group struct {
-	// source is the serialized spec. The service holds no parsed spec: it
+	// serialized is the JSON of the spec. The service holds no parsed spec: it
 	// takes several times the memory of its JSON.
-	source    cached.LastSuccess[[]byte]
-	pbCache   cached.Value[timedSpec]
-	jsonCache cached.Value[timedSpec]
+	serialized cached.LastSuccess[[]byte]
+	pbCache    cached.Value[timedSpec]
+	jsonCache  cached.Value[timedSpec]
 }
 
 func newOpenAPIV3Group() *openAPIV3Group {
@@ -88,7 +88,7 @@ func newOpenAPIV3Group() *openAPIV3Group {
 			return timedSpec{}, "", err
 		}
 		return timedSpec{spec: json, lastModified: time.Now()}, computeETag(json), nil
-	}, &o.source)
+	}, &o.serialized)
 	o.pbCache = cached.Transform(func(ts timedSpec, etag string, err error) (timedSpec, string, error) {
 		if err != nil {
 			return timedSpec{}, "", err
@@ -194,13 +194,10 @@ func (o *OpenAPIService) getSingleGroupBytes(getType string, group string) ([]by
 
 // UpdateGroupVersionLazy adds or updates an existing group with the new cached.
 func (o *OpenAPIService) UpdateGroupVersionLazy(group string, openapi cached.Value[*spec3.OpenAPI]) {
-	o.UpdateGroupVersionJSONLazy(group, marshalLazy(openapi))
+	o.updateGroupVersion(group, marshalLazy(openapi))
 }
 
-// UpdateGroupVersionJSONLazy adds or updates a group with a spec that is
-// serialized already. The bytes are served as they are, and must not be
-// modified afterwards.
-func (o *OpenAPIService) UpdateGroupVersionJSONLazy(group string, json cached.Value[[]byte]) {
+func (o *OpenAPIService) updateGroupVersion(group string, json cached.Value[[]byte]) {
 	o.mutex.Lock()
 	defer o.mutex.Unlock()
 	if _, ok := o.v3Schema[group]; !ok {
@@ -208,12 +205,12 @@ func (o *OpenAPIService) UpdateGroupVersionJSONLazy(group string, json cached.Va
 		// Since there is a new item, we need to re-build the cache map.
 		o.discoveryCache.Store(o.buildDiscoveryCacheLocked())
 	}
-	o.v3Schema[group].source.Store(json)
+	o.v3Schema[group].serialized.Store(json)
 }
 
 func (o *OpenAPIService) UpdateGroupVersion(group string, openapi *spec3.OpenAPI) {
-	// OnceSuccess releases openapi when it is serialized.
-	o.UpdateGroupVersionJSONLazy(group, cached.OnceSuccess(marshalLazy(cached.Static(openapi, uuid.New().String()))))
+	// Once releases openapi when it is serialized.
+	o.updateGroupVersion(group, cached.Once(marshalLazy(cached.Static(openapi, uuid.New().String()))))
 }
 
 func (o *OpenAPIService) DeleteGroupVersion(group string) {

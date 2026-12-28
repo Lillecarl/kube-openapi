@@ -255,34 +255,6 @@ func Once[T any](d Value[T]) Value[T] {
 	})
 }
 
-// OnceSuccess calls Value[T].Get() lazily until it succeeds, and keeps that
-// result. It releases the source then. An error is returned but not kept.
-func OnceSuccess[T any](d Value[T]) Value[T] {
-	return &onceSuccess[T]{
-		data: d,
-	}
-}
-
-type onceSuccess[T any] struct {
-	lock   sync.Mutex
-	data   Value[T]
-	result Result[T]
-}
-
-func (c *onceSuccess[T]) Get() (T, string, error) {
-	c.lock.Lock()
-	defer c.lock.Unlock()
-	if c.data != nil {
-		value, etag, err := c.data.Get()
-		if err != nil {
-			return value, etag, err
-		}
-		c.result = Result[T]{Value: value, Etag: etag}
-		c.data = nil
-	}
-	return c.result.Get()
-}
-
 // Replaceable extends the Value[T] interface with the ability to change the
 // underlying Value[T] after construction.
 type Replaceable[T any] interface {
