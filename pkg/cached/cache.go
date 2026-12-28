@@ -275,10 +275,8 @@ var _ Replaceable[[]byte] = &LastSuccess[[]byte]{}
 func (c *LastSuccess[T]) Get() (T, string, error) {
 	value, etag, err := c.Atomic.Get()
 	if err == nil {
-		// Replace the previous success even if the etag is unchanged, so that
-		// this cache does not keep an outdated value alive.
-		c.success.Store(&Result[T]{Value: value, Etag: etag})
-		return value, etag, nil
+		c.success.Store(&Result[T]{Value: value, Etag: etag, Err: err})
+		return value, etag, err
 	}
 
 	if success := c.success.Load(); success != nil {
