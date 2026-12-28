@@ -18,6 +18,7 @@ package handler
 
 import (
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -68,6 +69,23 @@ func TestUpdateJSONLazy(t *testing.T) {
 	o.UpdateJSONLazy(cached.Result[[]byte]{Err: errors.New("no spec")})
 	if body, etag := get(t, mux); body != second || etag != secondEtag {
 		t.Errorf("expected the last good spec %q after an error, got %q", second, body)
+	}
+}
+
+func TestSpecIsSerializedAfterError(t *testing.T) {
+	invalid := &spec.Swagger{SwaggerProps: spec.SwaggerProps{Swagger: "2.0"}}
+	invalid.AddExtension("x-number", math.NaN())
+	mux := http.NewServeMux()
+	NewOpenAPIService(invalid).RegisterOpenAPIVersionedService("/openapi/v2", mux)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("GET", "/openapi/v2", nil))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unexpected status %d", w.Code)
+	}
+
+	invalid.AddExtension("x-number", 1)
+	if body, _ := get(t, mux); body != `{"swagger":"2.0","paths":null,"x-number":1}` {
+		t.Errorf("unexpected spec %q", body)
 	}
 }
 

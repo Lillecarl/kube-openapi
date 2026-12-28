@@ -128,9 +128,9 @@ func marshalLazy(swagger cached.Value[*spec.Swagger]) cached.Value[[]byte] {
 	}, swagger)
 }
 
-// marshalOnce releases swagger after the first successful or failed use.
+// marshalOnce releases swagger when it is serialized.
 func marshalOnce(swagger *spec.Swagger) cached.Value[[]byte] {
-	return cached.Once(marshalLazy(cached.Static(swagger, uuid.New().String())))
+	return cached.OnceSuccess(marshalLazy(cached.Static(swagger, uuid.New().String())))
 }
 
 func ToProtoBinary(json []byte) ([]byte, error) {
