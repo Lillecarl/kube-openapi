@@ -89,6 +89,37 @@ func TestSpecIsSerializedAfterError(t *testing.T) {
 	}
 }
 
+func TestSpecThatCannotBeSerializedKeepsTheLast(t *testing.T) {
+	mux := http.NewServeMux()
+	o := NewOpenAPIService(&spec.Swagger{SwaggerProps: spec.SwaggerProps{Swagger: "2.0"}})
+	o.RegisterOpenAPIVersionedService("/openapi/v2", mux)
+	want, wantEtag := get(t, mux)
+
+	invalid := &spec.Swagger{SwaggerProps: spec.SwaggerProps{Swagger: "2.0"}}
+	invalid.AddExtension("x-number", math.NaN())
+	if err := o.UpdateSpec(invalid); err != nil {
+		t.Fatal(err)
+	}
+	if body, etag := get(t, mux); body != want || etag != wantEtag {
+		t.Errorf("expected %q with etag %s, got %q with etag %s", want, wantEtag, body, etag)
+	}
+}
+
+func TestSpecThatPanicsDoesNotEndTheProcess(t *testing.T) {
+	mux := http.NewServeMux()
+	NewOpenAPIService(nil).RegisterOpenAPIVersionedService("/openapi/v2", mux)
+	for range 2 {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Error("expected a panic in the goroutine of the request")
+				}
+			}()
+			mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/openapi/v2", nil))
+		}()
+	}
+}
+
 func TestServiceReleasesParsedSpec(t *testing.T) {
 	mux := http.NewServeMux()
 	parsed := &spec.Swagger{SwaggerProps: spec.SwaggerProps{Swagger: "2.0"}}

@@ -85,3 +85,38 @@ func TestOnceReleasesSource(t *testing.T) {
 	}
 	runtime.KeepAlive(once)
 }
+
+// The server of a request recovers from a panic, but only in the goroutine of the
+// request. The next request has to build the value again.
+func TestTransformPanics(t *testing.T) {
+	for _, place := range []string{"source", "transformation"} {
+		t.Run(place, func(t *testing.T) {
+			broken := true
+			fail := func(where string) {
+				if broken && where == place {
+					panic(place)
+				}
+			}
+			value := cached.Transform(func(s string, etag string, err error) (string, string, error) {
+				fail("transformation")
+				return s + "!", etag, err
+			}, cached.Func(func() (string, string, error) {
+				fail("source")
+				return "value", "etag", nil
+			}))
+
+			func() {
+				defer func() {
+					if recover() == nil {
+						t.Error("expected a panic")
+					}
+				}()
+				value.Get()
+			}()
+			broken = false
+			if got, etag, err := value.Get(); got != "value!" || etag != "etag" || err != nil {
+				t.Errorf("unexpected result after a panic: %q, %q, %v", got, etag, err)
+			}
+		})
+	}
+}
