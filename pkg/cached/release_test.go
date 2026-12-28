@@ -120,3 +120,17 @@ func TestTransformPanics(t *testing.T) {
 		})
 	}
 }
+
+func TestOncePanics(t *testing.T) {
+	once := cached.Once(cached.Func(func() (string, string, error) { panic("source") }))
+	for range 2 {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Error("expected a panic")
+				}
+			}()
+			once.Get()
+		}()
+	}
+}

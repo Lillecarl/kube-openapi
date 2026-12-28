@@ -24,10 +24,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
-	"testing/iotest"
 	"time"
 )
 
@@ -66,17 +66,12 @@ func TestFromGzip(t *testing.T) {
 		"empty":     nil,
 		"not gzip":  content(100),
 		"truncated": original.gzip[:len(original.gzip)-20],
+		"wrong sum": append(slices.Clone(original.gzip[:len(original.gzip)-8]), make([]byte, 8)...),
+		"more data": append(slices.Clone(original.gzip), 'a'),
 	} {
 		if document, err := FromGzip(data); err == nil || !document.IsZero() {
 			t.Errorf("%s: no error", name)
 		}
-	}
-}
-
-func TestReader(t *testing.T) {
-	want := content(100000)
-	if err := iotest.TestReader(&reader{document: New(want)}, want); err != nil {
-		t.Error(err)
 	}
 }
 
@@ -93,6 +88,8 @@ func TestServe(t *testing.T) {
 		wantBody     []byte
 	}{
 		{name: "plain", content: large, wantStatus: 200, wantBody: large},
+		{name: "plain, no content type", content: large, headers: map[string]string{"Test-No-Type": "1"}, wantStatus: 200, wantBody: large},
+		{name: "plain head", content: large, method: http.MethodHead, wantStatus: 200},
 		{name: "gzip", content: large, headers: map[string]string{"Accept-Encoding": "gzip"}, wantStatus: 200, wantEncoding: "gzip", wantBody: large},
 		{name: "gzip refused", content: large, headers: map[string]string{"Accept-Encoding": "gzip;q=0"}, wantStatus: 200, wantBody: large},
 		{name: "small", content: small, headers: map[string]string{"Accept-Encoding": "gzip"}, wantStatus: 200, wantBody: small},
@@ -113,9 +110,14 @@ func TestServe(t *testing.T) {
 				r.Header.Set(name, value)
 			}
 			w := httptest.NewRecorder()
-			w.Header().Set("Content-Type", "text/plain")
+			if r.Header.Get("Test-No-Type") == "" {
+				w.Header().Set("Content-Type", "text/plain")
+			}
 			w.Header().Set("Etag", `"tag"`)
 			document.Serve(w, r, time.Now())
+			if got := r.Header.Get("Range"); got != tc.headers["Range"] {
+				t.Errorf("the request of the caller has the range %q now", got)
+			}
 
 			if w.Code != tc.wantStatus {
 				t.Errorf("status %d, want %d", w.Code, tc.wantStatus)
