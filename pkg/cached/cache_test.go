@@ -723,6 +723,22 @@ func TestLastSuccessEtag(t *testing.T) {
 	}
 }
 
+func TestLastSuccessServesMostRecent(t *testing.T) {
+	lastSuccess := &cached.LastSuccess[int]{}
+	lastSuccess.Store(cached.Static(1, "etag1"))
+	lastSuccess.Get()
+	lastSuccess.Store(cached.Static(2, "etag2"))
+	lastSuccess.Get()
+	lastSuccess.Store(cached.Result[int]{Err: errors.New("source error")})
+	result, etag, err := lastSuccess.Get()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result != 2 || etag != "etag2" {
+		t.Fatalf(`expected 2 with etag "etag2", got %d with etag %q`, result, etag)
+	}
+}
+
 func TestLastSuccessAlternateError(t *testing.T) {
 	sourceCount := 0
 	source := cached.Func(func() ([]byte, string, error) {
