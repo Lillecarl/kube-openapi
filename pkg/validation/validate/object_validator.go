@@ -46,7 +46,9 @@ func (o *objectValidator) Applies(source interface{}, kind reflect.Kind) bool {
 	// there is a problem in the type validator where it will be unhappy about null values
 	// so that requires more testing
 	r := reflect.TypeOf(source) == specSchemaType && (kind == reflect.Map || kind == reflect.Struct)
-	debugLog("object validator for %q applies %t for %T (kind: %v)\n", o.Path, r, source, kind)
+	if Debug {
+		debugLog("object validator for %q applies %t for %T (kind: %v)\n", o.Path, r, source, kind)
+	}
 	return r
 }
 
@@ -113,17 +115,21 @@ func (o *objectValidator) Validate(data interface{}) *Result {
 
 	// Property types:
 	// - regular Property
-	for pName, pSchema := range o.Properties {
+	for pName := range o.Properties {
+		v, ok := val[pName]
+		if !ok {
+			continue
+		}
 		rName := pName
 		if o.Path != "" {
 			rName = o.Path + "." + pName
 		}
 
-		// Recursively validates each property against its schema
-		if v, ok := val[pName]; ok {
-			r := o.Options.NewValidatorForField(pName, &pSchema, o.Root, rName, o.KnownFormats, o.Options.Options()...).Validate(v)
-			res.Merge(r)
-		}
+		// Recursively validates each property against its schema.
+		// The copy of the schema goes to the heap, so there is none for an absent property.
+		pSchema := o.Properties[pName]
+		r := o.Options.NewValidatorForField(pName, &pSchema, o.Root, rName, o.KnownFormats, o.Options.Options()...).Validate(v)
+		res.Merge(r)
 	}
 
 	// Check required properties

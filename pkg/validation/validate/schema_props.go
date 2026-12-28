@@ -41,14 +41,14 @@ type schemaPropsValidator struct {
 
 func (s *schemaPropsValidator) SetPath(path string) {
 	s.Path = path
-	for _, v := range s.anyOfValidators {
-		v.SetPath(path)
+	for i := range s.anyOfValidators {
+		s.anyOfValidators[i].SetPath(path)
 	}
-	for _, v := range s.allOfValidators {
-		v.SetPath(path)
+	for i := range s.allOfValidators {
+		s.allOfValidators[i].SetPath(path)
 	}
-	for _, v := range s.oneOfValidators {
-		v.SetPath(path)
+	for i := range s.oneOfValidators {
+		s.oneOfValidators[i].SetPath(path)
 	}
 	if s.notValidator != nil {
 		s.notValidator.SetPath(path)
@@ -98,7 +98,9 @@ func newSchemaPropsValidator(path string, in string, allOf, oneOf, anyOf []spec.
 
 func (s *schemaPropsValidator) Applies(source interface{}, kind reflect.Kind) bool {
 	r := reflect.TypeOf(source) == specSchemaType
-	debugLog("schema props validator for %q applies %t for %T (kind: %v)\n", s.Path, r, source, kind)
+	if Debug {
+		debugLog("schema props validator for %q applies %t for %T (kind: %v)\n", s.Path, r, source, kind)
+	}
 	return r
 }
 
