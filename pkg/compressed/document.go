@@ -102,11 +102,18 @@ func (d Document) Bytes() ([]byte, error) {
 
 // Serve answers a request for the document, with the gzip form if the client
 // accepts it. The caller sets the headers Content-Type and Etag.
-// If-None-Match and Range work as in http.ServeContent.
+// If-None-Match works as in http.ServeContent. Range is ignored.
 func (d Document) Serve(w http.ResponseWriter, r *http.Request, lastModified time.Time) {
 	w.Header().Add("Vary", "Accept-Encoding")
-	// The etag names the uncompressed content, so a range has to be one of that.
-	if d.size < gziphandler.DefaultMinSize || r.Header.Get("Range") != "" || !gziphandler.AcceptsGzip(r) {
+	if r.Header.Get("Range") != "" {
+		// Both forms have the same etag, so a client could join a part of one to
+		// a part of the other. And each range would decompress from the start.
+		whole := *r
+		whole.Header = r.Header.Clone()
+		whole.Header.Del("Range")
+		r = &whole
+	}
+	if d.size < gziphandler.DefaultMinSize || !gziphandler.AcceptsGzip(r) {
 		http.ServeContent(w, r, "", lastModified, &reader{document: d})
 		return
 	}

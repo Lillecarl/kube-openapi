@@ -99,7 +99,9 @@ func TestServe(t *testing.T) {
 		{name: "not modified", content: large, headers: map[string]string{"Accept-Encoding": "gzip", "If-None-Match": `"tag"`}, wantStatus: 304},
 		{name: "not modified, plain", content: large, headers: map[string]string{"If-None-Match": `"tag"`}, wantStatus: 304},
 		{name: "head", content: large, method: http.MethodHead, headers: map[string]string{"Accept-Encoding": "gzip"}, wantStatus: 200, wantEncoding: "gzip"},
-		{name: "range", content: large, headers: map[string]string{"Accept-Encoding": "gzip", "Range": "bytes=50000-50099"}, wantStatus: 206, wantBody: large[50000:50100]},
+		{name: "range, gzip", content: large, headers: map[string]string{"Accept-Encoding": "gzip", "Range": "bytes=50000-50099", "If-Range": `"tag"`}, wantStatus: 200, wantEncoding: "gzip", wantBody: large},
+		{name: "range, plain", content: large, headers: map[string]string{"Range": "bytes=50000-50099"}, wantStatus: 200, wantBody: large},
+		{name: "ranges", content: large, headers: map[string]string{"Range": "bytes=99999-99999,99998-99998"}, wantStatus: 200, wantBody: large},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			document := New(tc.content)
