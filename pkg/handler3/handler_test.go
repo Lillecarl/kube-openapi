@@ -18,6 +18,8 @@ package handler3
 
 import (
 	"bytes"
+	"compress/gzip"
+	"crypto/sha512"
 	"fmt"
 	"io"
 	"mime"
@@ -40,6 +42,45 @@ var returnedOpenAPI = []byte(`{
    "version": "v1.23.0"
   },
   "paths": {}}`)
+
+func computeETag(data []byte) string {
+	return fmt.Sprintf("%X", sha512.Sum512(data))
+}
+
+func TestGroupVersionGzip(t *testing.T) {
+	s := &spec3.OpenAPI{Version: "3.0", Paths: &spec3.Paths{Paths: map[string]*spec3.Path{}}}
+	for i := range 1000 {
+		s.Paths.Paths[fmt.Sprintf("/path%d", i)] = &spec3.Path{}
+	}
+	want, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := NewOpenAPIService()
+	o.UpdateGroupVersion("apis/apps/v1", s)
+
+	r := httptest.NewRequest(http.MethodGet, "/openapi/v3/apis/apps/v1?hash="+computeETag(want), nil)
+	r.Header.Set("Accept-Encoding", "gzip")
+	w := httptest.NewRecorder()
+	o.HandleGroupVersion(w, r)
+
+	if w.Code != http.StatusOK || w.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("status %d, headers %v", w.Code, w.Header())
+	}
+	if got := w.Header().Values("Vary"); !reflect.DeepEqual(got, []string{"Accept", "Accept-Encoding"}) {
+		t.Errorf("Vary is %q", got)
+	}
+	if got := w.Header().Get("Etag"); got != strconv.Quote(computeETag(want)) {
+		t.Errorf("unexpected etag %s", got)
+	}
+	reader, err := gzip.NewReader(w.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := io.ReadAll(reader); err != nil || !bytes.Equal(got, want) {
+		t.Errorf("got %d bytes, want %d, error %v", len(got), len(want), err)
+	}
+}
 
 func TestRegisterOpenAPIVersionedService(t *testing.T) {
 	var s *spec3.OpenAPI
