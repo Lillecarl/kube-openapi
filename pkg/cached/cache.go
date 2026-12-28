@@ -243,26 +243,16 @@ func Transform[T, V any](transformerFn func(T, string, error) (V, string, error)
 	}, []Value[T]{source})
 }
 
-// Once calls Value[T].Get() lazily and only once, even in case of an error result.
+// Once calls Value[T].Get() lazily and only once, even in case of an error
+// result. It releases Value[T] then.
 func Once[T any](d Value[T]) Value[T] {
-	return &once[T]{
-		data: d,
-	}
-}
-
-type once[T any] struct {
-	once   sync.Once
-	data   Value[T]
-	result Result[T]
-}
-
-func (c *once[T]) Get() (T, string, error) {
-	c.once.Do(func() {
-		c.result.Value, c.result.Etag, c.result.Err = c.data.Get()
-		// The source is never called again. Release what it holds.
-		c.data = nil
+	get := sync.OnceValue(func() Result[T] {
+		value, etag, err := d.Get()
+		return Result[T]{Value: value, Etag: etag, Err: err}
 	})
-	return c.result.Value, c.result.Etag, c.result.Err
+	return Func(func() (T, string, error) {
+		return get().Get()
+	})
 }
 
 // OnceSuccess calls Value[T].Get() lazily until it succeeds, and keeps that
