@@ -22,11 +22,13 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"weak"
 
 	"k8s.io/kube-openapi/pkg/cached"
 )
@@ -723,6 +725,43 @@ func TestLastSuccessEtag(t *testing.T) {
 	}
 }
 
+func TestLastSuccessServesMostRecent(t *testing.T) {
+	lastSuccess := &cached.LastSuccess[int]{}
+	lastSuccess.Store(cached.Static(1, "etag1"))
+	lastSuccess.Get()
+	lastSuccess.Store(cached.Static(2, "etag2"))
+	lastSuccess.Get()
+	lastSuccess.Store(cached.Result[int]{Err: errors.New("source error")})
+	result, etag, err := lastSuccess.Get()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result != 2 || etag != "etag2" {
+		t.Fatalf(`expected 2 with etag "etag2", got %d with etag %q`, result, etag)
+	}
+}
+
+func TestLastSuccessReleasesReplacedValue(t *testing.T) {
+	type document struct{ data [1 << 20]byte }
+	for _, newEtag := range []string{"etag1", "etag2"} {
+		t.Run(newEtag, func(t *testing.T) {
+			lastSuccess := &cached.LastSuccess[*document]{}
+			first := &document{}
+			old := weak.Make(first)
+			lastSuccess.Store(cached.Static(first, "etag1"))
+			first = nil
+			lastSuccess.Get()
+			lastSuccess.Store(cached.Static(&document{}, newEtag))
+			lastSuccess.Get()
+			runtime.GC()
+			if old.Value() != nil {
+				t.Error("the replaced value is still reachable")
+			}
+			runtime.KeepAlive(lastSuccess)
+		})
+	}
+}
+
 func TestLastSuccessAlternateError(t *testing.T) {
 	sourceCount := 0
 	source := cached.Func(func() ([]byte, string, error) {
@@ -1211,4 +1250,26 @@ func TestThreadSafe(t *testing.T) {
 	go repeatedGet(listmerger, end, &wg)
 
 	wg.Wait()
+}
+
+func TestOnceSuccess(t *testing.T) {
+	calls := 0
+	value := cached.OnceSuccess(cached.Func(func() ([]byte, string, error) {
+		calls++
+		if calls == 1 {
+			return nil, "", errors.New("first call")
+		}
+		return []byte("value"), "etag", nil
+	}))
+	if _, _, err := value.Get(); err == nil {
+		t.Error("expected an error")
+	}
+	for range 2 {
+		if got, etag, err := value.Get(); err != nil || string(got) != "value" || etag != "etag" {
+			t.Errorf("unexpected result %q, %q, %v", got, etag, err)
+		}
+	}
+	if calls != 2 {
+		t.Errorf("%d calls, expected 2", calls)
+	}
 }

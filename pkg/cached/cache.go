@@ -257,6 +257,34 @@ func (c *once[T]) Get() (T, string, error) {
 	return c.result.Value, c.result.Etag, c.result.Err
 }
 
+// OnceSuccess calls Value[T].Get() lazily until it succeeds, and keeps that
+// result. It releases the source then. An error is returned but not kept.
+func OnceSuccess[T any](d Value[T]) Value[T] {
+	return &onceSuccess[T]{
+		data: d,
+	}
+}
+
+type onceSuccess[T any] struct {
+	lock   sync.Mutex
+	data   Value[T]
+	result Result[T]
+}
+
+func (c *onceSuccess[T]) Get() (T, string, error) {
+	c.lock.Lock()
+	defer c.lock.Unlock()
+	if c.data != nil {
+		value, etag, err := c.data.Get()
+		if err != nil {
+			return value, etag, err
+		}
+		c.result = Result[T]{Value: value, Etag: etag}
+		c.data = nil
+	}
+	return c.result.Get()
+}
+
 // Replaceable extends the Value[T] interface with the ability to change the
 // underlying Value[T] after construction.
 type Replaceable[T any] interface {
@@ -285,16 +313,15 @@ type LastSuccess[T any] struct {
 var _ Replaceable[[]byte] = &LastSuccess[[]byte]{}
 
 func (c *LastSuccess[T]) Get() (T, string, error) {
-	success := c.success.Load()
 	value, etag, err := c.Atomic.Get()
 	if err == nil {
-		if success == nil {
-			c.success.CompareAndSwap(nil, &Result[T]{Value: value, Etag: etag, Err: err})
-		}
-		return value, etag, err
+		// Replace the previous success, also when the etag is the same:
+		// otherwise the value it holds can never be garbage collected.
+		c.success.Store(&Result[T]{Value: value, Etag: etag})
+		return value, etag, nil
 	}
 
-	if success != nil {
+	if success := c.success.Load(); success != nil {
 		return success.Value, success.Etag, success.Err
 	}
 
