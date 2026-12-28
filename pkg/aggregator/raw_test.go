@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"maps"
 	"math/rand"
+	"strings"
 	"testing"
 
 	"k8s.io/kube-openapi/pkg/validation/spec"
@@ -239,4 +240,43 @@ func BenchmarkMergeSerialized(b *testing.B) {
 			marshalOrDie(b, dest)
 		}
 	})
+}
+
+func TestMergeRawSpecsRenamesEscapedRef(t *testing.T) {
+	const dest = `{"swagger":"2.0","paths":{"/a":{}},"definitions":{"A":{"type":"string"}}}`
+	for _, key := range []string{`$ref`, `\u0024ref`, `$\u0072ef`, `$r\u0065\u0066`} {
+		source := `{"swagger":"2.0","paths":{"/b":{"get":{"description":"\u003c","responses":{"200":{"description":"OK","schema":{"` + key + `":"#/definitions/A"}}}}}},"definitions":{"A":{"type":"integer"}}}`
+		d, err := ParseRawSpec([]byte(dest))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := ParseRawSpec([]byte(source))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := MergeRawSpecsIgnorePathConflictRenamingDefinitionsAndParameters(d, s); err != nil {
+			t.Fatal(err)
+		}
+		if got := string(d.Paths["/b"]); !strings.Contains(got, `"$ref":"#/definitions/A_v2"`) {
+			t.Errorf("%s: the reference is not renamed: %s", key, got)
+		}
+	}
+}
+
+func TestMergeRawSpecsKeepsDefinitionAtError(t *testing.T) {
+	const valid = `{"type":"string","x-kubernetes-group-version-kind":[{"group":"g","kind":"A","version":"v1"}]}`
+	d, err := ParseRawSpec([]byte(`{"swagger":"2.0","paths":{"/a":{}},"definitions":{"A":` + valid + `}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := ParseRawSpec([]byte(`{"swagger":"2.0","paths":{"/b":{}},"definitions":{"A":{"type":"string","x-kubernetes-group-version-kind":"invalid"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := MergeRawSpecsIgnorePathConflictRenamingDefinitionsAndParameters(d, s); err == nil {
+		t.Fatal("expected an error")
+	}
+	if got := string(d.Definitions["A"]); got != valid {
+		t.Errorf("the definition is %q after the error", got)
+	}
 }

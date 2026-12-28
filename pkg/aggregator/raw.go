@@ -264,7 +264,8 @@ func appendMember(out []byte, name string, value jsontext.Value) ([]byte, error)
 // MergeRawSpecsIgnorePathConflictRenamingDefinitionsAndParameters does the same
 // as MergeSpecsIgnorePathConflictRenamingDefinitionsAndParameters. It parses
 // only definitions and parameters that have the same name but are not the same
-// bytes in both documents, and members that reference something renamed.
+// bytes in both documents, and members that reference something renamed. So it
+// accepts an invalid x-kubernetes-group-version-kind if both have the same.
 //
 // The destination is mutated, the source is not.
 func MergeRawSpecsIgnorePathConflictRenamingDefinitionsAndParameters(dest, source *RawSpec) error {
@@ -317,9 +318,11 @@ func MergeRawSpecsIgnorePathConflictRenamingDefinitionsAndParameters(dest, sourc
 			}
 			dest.Definitions[name] = definition
 		} else if !bytes.Equal(existing, definition) {
-			if dest.Definitions[name], err = mergeRawGVKs(existing, definition); err != nil {
+			merged, err := mergeRawGVKs(existing, definition)
+			if err != nil {
 				return err
 			}
+			dest.Definitions[name] = merged
 		}
 	}
 	for name, parameter := range source.Parameters {
@@ -413,10 +416,17 @@ func usedRawDefinitions(s *RawSpec) map[string]bool {
 
 // forEachRawRef calls fn for the value of each "$ref" member at any depth. A
 // JSON string cannot contain a match, because its quotes are escaped. Examples
-// and extensions can: a "$ref" in them counts as a reference, so that at worst
-// an unused definition is kept.
+// and extensions can: a "$ref" in them counts as a reference. This matters only
+// for a definition that no schema uses, which can be kept or left out.
 func forEachRawRef(value jsontext.Value, fn func(ref string)) {
 	const name = `"$ref"`
+	if hasEscapedRefChar(value) {
+		// This also writes every character without an escape if possible.
+		canonical := bytes.Clone(value)
+		if err := (*jsontext.Value)(&canonical).Canonicalize(); err == nil {
+			value = canonical
+		}
+	}
 	for {
 		i := bytes.Index(value, []byte(name))
 		if i < 0 {
@@ -430,6 +440,22 @@ func forEachRawRef(value jsontext.Value, fn func(ref string)) {
 		dec := jsontext.NewDecoder(bytes.NewBuffer(quoted))
 		if token, err := dec.ReadToken(); err == nil && token.Kind() == '"' {
 			fn(token.String())
+		}
+	}
+}
+
+// hasEscapedRefChar reports if value has a character of "$ref" as a \u escape.
+func hasEscapedRefChar(value []byte) bool {
+	const escape = `\u00`
+	for {
+		i := bytes.Index(value, []byte(escape))
+		if i < 0 || len(value) < i+len(escape)+2 {
+			return false
+		}
+		value = value[i+len(escape):]
+		switch string(value[:2]) {
+		case "24", "72", "65", "66":
+			return true
 		}
 	}
 }
