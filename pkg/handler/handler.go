@@ -59,12 +59,12 @@ type OpenAPIService struct {
 
 // NewOpenAPIService builds an OpenAPIService starting with the given spec.
 func NewOpenAPIService(swagger *spec.Swagger) *OpenAPIService {
-	return NewOpenAPIServiceJSONLazy(marshalOnce(swagger))
+	return NewOpenAPIServiceDocumentLazy(marshalOnce(swagger))
 }
 
 // NewOpenAPIServiceLazy builds an OpenAPIService from lazy spec.
 func NewOpenAPIServiceLazy(swagger cached.Value[*spec.Swagger]) *OpenAPIService {
-	return NewOpenAPIServiceJSONLazy(marshalLazy(swagger))
+	return NewOpenAPIServiceDocumentLazy(marshalLazy(swagger))
 }
 
 // NewOpenAPIServiceJSONLazy builds an OpenAPIService from a lazy spec that is
@@ -106,12 +106,12 @@ func NewOpenAPIServiceDocumentLazy(document cached.Value[compressed.Document]) *
 }
 
 func (o *OpenAPIService) UpdateSpec(swagger *spec.Swagger) error {
-	o.UpdateJSONLazy(marshalOnce(swagger))
+	o.UpdateDocumentLazy(marshalOnce(swagger))
 	return nil
 }
 
 func (o *OpenAPIService) UpdateSpecLazy(swagger cached.Value[*spec.Swagger]) {
-	o.UpdateJSONLazy(marshalLazy(swagger))
+	o.UpdateDocumentLazy(marshalLazy(swagger))
 }
 
 // UpdateJSONLazy replaces the served spec with one that is serialized already.
@@ -135,18 +135,23 @@ func compressLazy(json cached.Value[[]byte]) cached.Value[compressed.Document] {
 	}, json)
 }
 
-func marshalLazy(swagger cached.Value[*spec.Swagger]) cached.Value[[]byte] {
-	return cached.Transform(func(swagger *spec.Swagger, etag string, err error) ([]byte, string, error) {
+// marshalLazy compresses in the same step: a value between the two would hold
+// the JSON.
+func marshalLazy(swagger cached.Value[*spec.Swagger]) cached.Value[compressed.Document] {
+	return cached.Transform(func(swagger *spec.Swagger, etag string, err error) (compressed.Document, string, error) {
 		if err != nil {
-			return nil, "", err
+			return compressed.Document{}, "", err
 		}
 		json, err := swagger.MarshalJSON()
-		return json, etag, err
+		if err != nil {
+			return compressed.Document{}, "", err
+		}
+		return compressed.New(json), etag, nil
 	}, swagger)
 }
 
 // marshalOnce releases swagger after the first successful or failed use.
-func marshalOnce(swagger *spec.Swagger) cached.Value[[]byte] {
+func marshalOnce(swagger *spec.Swagger) cached.Value[compressed.Document] {
 	return cached.Once(marshalLazy(cached.Static(swagger, uuid.New().String())))
 }
 
