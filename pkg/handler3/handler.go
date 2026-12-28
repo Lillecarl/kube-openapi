@@ -219,8 +219,8 @@ func (o *OpenAPIService) UpdateGroupVersionDocumentLazy(group string, document c
 }
 
 func (o *OpenAPIService) UpdateGroupVersion(group string, openapi *spec3.OpenAPI) {
-	// Once releases openapi when it is serialized.
-	o.UpdateGroupVersionDocumentLazy(group, cached.Once(marshalLazy(cached.Static(openapi, uuid.New().String()))))
+	// OnceSuccess releases openapi when it is serialized.
+	o.UpdateGroupVersionDocumentLazy(group, cached.OnceSuccess(marshalLazy(cached.Static(openapi, uuid.New().String()))))
 }
 
 func (o *OpenAPIService) DeleteGroupVersion(group string) {
