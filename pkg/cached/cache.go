@@ -167,6 +167,12 @@ type inputVersion struct {
 
 func (c *listMerger[T, V]) prepareResultsLocked() []Result[T] {
 	cacheResults := make([]Result[T], len(c.delegates))
+	if len(c.delegates) == 1 {
+		// No other goroutine: nothing there would recover from a panic, so it
+		// would end the process.
+		cacheResults[0].Value, cacheResults[0].Etag, cacheResults[0].Err = c.delegates[0].Get()
+		return cacheResults
+	}
 	ch := make(chan struct {
 		int
 		Result[T]
@@ -211,11 +217,13 @@ func (c *listMerger[T, V]) Get() (V, string, error) {
 	defer c.lock.Unlock()
 	cacheResults := c.prepareResultsLocked()
 	if c.needsRunningLocked(cacheResults) {
-		c.merged = make([]inputVersion, len(cacheResults))
-		for i, r := range cacheResults {
-			c.merged[i] = inputVersion{etag: r.Etag, failed: r.Err != nil}
-		}
 		c.result.Value, c.result.Etag, c.result.Err = c.mergeFn(cacheResults)
+		// After the merge: if it panics, the next call runs it again.
+		merged := make([]inputVersion, len(cacheResults))
+		for i, r := range cacheResults {
+			merged[i] = inputVersion{etag: r.Etag, failed: r.Err != nil}
+		}
+		c.merged = merged
 	}
 	return c.result.Value, c.result.Etag, c.result.Err
 }
