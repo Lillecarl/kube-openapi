@@ -19,7 +19,10 @@ package handler
 import (
 	"bytes"
 	"fmt"
+	"maps"
+	"math/rand"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -88,6 +91,53 @@ func TestProtoConverterEqualsToProtoBinary(t *testing.T) {
 			`"tags":[{"name":"t"}],"externalDocs":{"url":"u"},"x-e":1}`)},
 	} {
 		t.Run(step.name, func(t *testing.T) { checkConvert(t, converter, step.json) })
+	}
+}
+
+// A series of random changes, also with documents that are not valid between them.
+func TestProtoConverterRandomChanges(t *testing.T) {
+	join := func(r *rand.Rand, members map[string]string, start string) string {
+		names := slices.Sorted(maps.Keys(members))
+		r.Shuffle(len(names), func(i, j int) { names[i], names[j] = names[j], names[i] })
+		out := make([]string, len(names))
+		for i, name := range names {
+			out[i] = fmt.Sprintf("%q:%s", start+name, members[name])
+		}
+		return strings.Join(out, ",")
+	}
+	for seed := range int64(20) {
+		r := rand.New(rand.NewSource(seed))
+		converter := &protoConverter{}
+		paths, definitions := map[string]string{}, map[string]string{}
+		for step := range 50 {
+			for range 1 + r.Intn(3) {
+				name := fmt.Sprint("m", r.Intn(8))
+				// Few values, so that members with other names have equal content.
+				value := fmt.Sprint(r.Intn(3))
+				switch r.Intn(6) {
+				case 0:
+					delete(paths, name)
+				case 1:
+					delete(definitions, name)
+				case 2, 3:
+					paths[name] = `{"get":{"responses":{"200":{"description":"` + value + `"}}}}`
+				default:
+					definitions[name] = `{"type":"object","description":"` + value + `"}`
+				}
+			}
+			json := fmt.Sprintf(`{"swagger":"2.0","info":{"title":"t","version":"%d"},"paths":{%s},"definitions":{%s}}`,
+				step, join(r, paths, "/"), join(r, definitions, ""))
+			if r.Intn(5) == 0 {
+				broken := strings.Replace(json, `"swagger"`, `"unknown"`, 1)
+				if _, err := converter.convert([]byte(broken)); err == nil {
+					t.Fatal("expected an error")
+				}
+			}
+			checkConvert(t, converter, []byte(json))
+			if t.Failed() {
+				t.Fatalf("seed %d, step %d: %s", seed, step, json)
+			}
+		}
 	}
 }
 
