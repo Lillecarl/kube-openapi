@@ -94,11 +94,11 @@ func NewSchemaValidator(schema *spec.Schema, rootSchema interface{}, root string
 }
 
 func (s *SchemaValidator) NewValidatorForField(field string, schema *spec.Schema, rootSchema interface{}, root string, formats strfmt.Registry, opts ...Option) ValueValidator {
-	return NewSchemaValidator(schema, rootSchema, root, formats, opts...)
+	return newValidatorForField(field, schema, rootSchema, root, formats, opts...)
 }
 
 func (s *SchemaValidator) NewValidatorForIndex(index int, schema *spec.Schema, rootSchema interface{}, root string, formats strfmt.Registry, opts ...Option) ValueValidator {
-	return NewSchemaValidator(schema, rootSchema, root, formats, opts...)
+	return newValidatorForIndex(index, schema, rootSchema, root, formats, opts...)
 }
 
 // The defaults of the options are functions, because a method value is an allocation.
@@ -184,55 +184,50 @@ func (s *SchemaValidator) Validate(data interface{}) *Result {
 		kind = tpe.Kind()
 	}
 
-	// Validation builds a SchemaValidator for each value, so it builds only the
-	// validators that apply to the value.
-	apply := func(v ValueValidator) {
-		if !v.Applies(s.Schema, kind) {
-			if Debug {
-				debugLog("%T does not apply for %v", v, kind)
-			}
-			return
-		}
-		result.Merge(v.Validate(d))
+	// There is a SchemaValidator for each value, so it builds only the validators
+	// that apply to the value. As concrete types they stay on the stack.
+	if len(s.Schema.Type) > 0 || s.Schema.Format != "" {
+		result.Merge(s.typeValidator().Validate(d))
 		result.Inc()
 	}
-
-	apply(s.typeValidator())
 	if s.props != nil {
-		apply(s.props)
+		result.Merge(s.props.Validate(d))
 	} else {
-		// A schemaPropsValidator without content counts as two matches.
-		result.MatchCount += 2
+		result.Inc() // schemaPropsValidator.Validate counts a match, also without content
 	}
-	switch kind {
-	case reflect.String:
-		apply(s.stringValidator())
-		if s.Schema.Format != "" {
-			apply(s.formatValidator())
+	result.Inc()
+	switch {
+	case kind == reflect.String:
+		result.Merge(s.stringValidator().Validate(d))
+		result.Inc()
+		if s.Schema.Format != "" && s.KnownFormats.ContainsName(s.Schema.Format) {
+			result.Merge(s.formatValidator().Validate(d))
+			result.Inc()
 		}
-	case reflect.Slice:
-		apply(s.sliceValidator())
-	case reflect.Map, reflect.Struct:
-	default:
-		apply(s.numberValidator())
+	case kind >= reflect.Int && kind <= reflect.Uint64, kind == reflect.Float32, kind == reflect.Float64:
+		result.Merge(s.numberValidator().Validate(d))
+		result.Inc()
+	case kind == reflect.Slice:
+		result.Merge(s.sliceValidator().Validate(d))
+		result.Inc()
 	}
 	if len(s.Schema.Enum) > 0 {
-		apply(s.commonValidator())
-	} else {
-		result.Inc()
+		result.Merge(s.commonValidator().Validate(d))
 	}
+	result.Inc()
 	if kind == reflect.Map || kind == reflect.Struct {
-		apply(s.objectValidator())
+		result.Merge(s.objectValidator().Validate(d))
+		result.Inc()
 	}
 	result.Inc()
 	return result
 }
 
-func (s *SchemaValidator) typeValidator() ValueValidator {
+func (s *SchemaValidator) typeValidator() *typeValidator {
 	return &typeValidator{Type: s.Schema.Type, Nullable: s.Schema.Nullable, Format: s.Schema.Format, In: s.in, Path: s.Path}
 }
 
-func (s *SchemaValidator) commonValidator() ValueValidator {
+func (s *SchemaValidator) commonValidator() *basicCommonValidator {
 	return &basicCommonValidator{
 		Path: s.Path,
 		In:   s.in,
@@ -240,7 +235,7 @@ func (s *SchemaValidator) commonValidator() ValueValidator {
 	}
 }
 
-func (s *SchemaValidator) sliceValidator() ValueValidator {
+func (s *SchemaValidator) sliceValidator() *schemaSliceValidator {
 	return &schemaSliceValidator{
 		Path:            s.Path,
 		In:              s.in,
@@ -255,7 +250,7 @@ func (s *SchemaValidator) sliceValidator() ValueValidator {
 	}
 }
 
-func (s *SchemaValidator) numberValidator() ValueValidator {
+func (s *SchemaValidator) numberValidator() *numberValidator {
 	var typeName string
 	var format string
 
@@ -293,7 +288,7 @@ func (s *SchemaValidator) numberValidator() ValueValidator {
 	}
 }
 
-func (s *SchemaValidator) stringValidator() ValueValidator {
+func (s *SchemaValidator) stringValidator() *stringValidator {
 	return &stringValidator{
 		Path:      s.Path,
 		In:        s.in,
@@ -303,7 +298,7 @@ func (s *SchemaValidator) stringValidator() ValueValidator {
 	}
 }
 
-func (s *SchemaValidator) formatValidator() ValueValidator {
+func (s *SchemaValidator) formatValidator() *formatValidator {
 	return &formatValidator{
 		Path:         s.Path,
 		In:           s.in,
@@ -317,7 +312,7 @@ func (s *SchemaValidator) schemaPropsValidator() *schemaPropsValidator {
 	return newSchemaPropsValidator(s.Path, s.in, sch.AllOf, sch.OneOf, sch.AnyOf, sch.Not, sch.Dependencies, s.Root, s.KnownFormats, s.Options.Options()...)
 }
 
-func (s *SchemaValidator) objectValidator() ValueValidator {
+func (s *SchemaValidator) objectValidator() *objectValidator {
 	return &objectValidator{
 		Path:                 s.Path,
 		In:                   s.in,

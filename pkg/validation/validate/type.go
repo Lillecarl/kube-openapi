@@ -125,9 +125,7 @@ func (t *typeValidator) Applies(source interface{}, kind reflect.Kind) bool {
 	// typeValidator applies to Schema, Parameter and Header objects
 	stpe := reflect.TypeOf(source)
 	r := (len(t.Type) > 0 || t.Format != "") && stpe == specSchemaType
-	if Debug {
-		debugLog("type validator for %q applies %t for %T (kind: %v)\n", t.Path, r, source, kind)
-	}
+	debugLog("type validator for %q applies %t for %T (kind: %v)\n", t.Path, r, source, kind)
 	return r
 }
 

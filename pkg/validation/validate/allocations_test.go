@@ -40,7 +40,7 @@ func TestSchemaValidator_Allocations(t *testing.T) {
 		})
 	}
 
-	assert.LessOrEqual(t, allocations(spec.StringProperty(), "value"), 6.0, "one string")
+	assert.LessOrEqual(t, allocations(spec.StringProperty(), "value"), 4.0, "one string")
 
 	object := func(properties int) *spec.Schema {
 		schema := &spec.Schema{SchemaProps: spec.SchemaProps{Type: []string{"object"}, Properties: map[string]spec.Schema{}}}
