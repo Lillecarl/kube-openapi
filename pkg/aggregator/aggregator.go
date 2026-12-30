@@ -18,6 +18,7 @@ package aggregator
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
 	"sort"
 	"strings"
@@ -323,7 +324,12 @@ PARAMETERLOOP:
 		} else if merged, changed, err := mergedGVKs(&existing, &v); err != nil {
 			return err
 		} else if changed {
-			existing.Extensions[gvkKey] = merged
+			// The definition may be shared with the document it was copied from.
+			extensions := make(spec.Extensions, len(existing.Extensions)+1)
+			maps.Copy(extensions, existing.Extensions)
+			extensions[gvkKey] = merged
+			existing.Extensions = extensions
+			dest.Definitions[k] = existing
 		}
 	}
 
