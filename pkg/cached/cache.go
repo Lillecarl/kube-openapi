@@ -283,16 +283,15 @@ type LastSuccess[T any] struct {
 var _ Replaceable[[]byte] = &LastSuccess[[]byte]{}
 
 func (c *LastSuccess[T]) Get() (T, string, error) {
-	success := c.success.Load()
 	value, etag, err := c.Atomic.Get()
 	if err == nil {
-		if success == nil {
-			c.success.CompareAndSwap(nil, &Result[T]{Value: value, Etag: etag, Err: err})
-		}
-		return value, etag, err
+		// Replace the previous success, also when the etag is the same:
+		// otherwise the value it holds can never be garbage collected.
+		c.success.Store(&Result[T]{Value: value, Etag: etag})
+		return value, etag, nil
 	}
 
-	if success != nil {
+	if success := c.success.Load(); success != nil {
 		return success.Value, success.Etag, success.Err
 	}
 
