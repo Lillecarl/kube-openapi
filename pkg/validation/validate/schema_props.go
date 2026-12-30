@@ -41,14 +41,14 @@ type schemaPropsValidator struct {
 
 func (s *schemaPropsValidator) SetPath(path string) {
 	s.Path = path
-	for _, v := range s.anyOfValidators {
-		v.SetPath(path)
+	for i := range s.anyOfValidators {
+		s.anyOfValidators[i].SetPath(path)
 	}
-	for _, v := range s.allOfValidators {
-		v.SetPath(path)
+	for i := range s.allOfValidators {
+		s.allOfValidators[i].SetPath(path)
 	}
-	for _, v := range s.oneOfValidators {
-		v.SetPath(path)
+	for i := range s.oneOfValidators {
+		s.oneOfValidators[i].SetPath(path)
 	}
 	if s.notValidator != nil {
 		s.notValidator.SetPath(path)
