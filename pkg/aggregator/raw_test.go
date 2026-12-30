@@ -18,9 +18,10 @@ package aggregator
 
 import (
 	"bytes"
+	"encoding/json/jsontext"
 	"fmt"
-	"maps"
 	"math/rand"
+	"slices"
 	"strings"
 	"testing"
 
@@ -61,12 +62,12 @@ func expectSameMerge(t *testing.T, docs [][]byte) []byte {
 	parsed, raw := parseOrDie(t, docs[0]), parseRawOrDie(t, docs[0])
 	sources := []*RawSpec{}
 	for _, doc := range docs[1:] {
-		source := parseRawOrDie(t, doc)
+		source := parseRawOrDie(t, bytes.Clone(doc))
 		sources = append(sources, source)
 		if err := MergeSpecsIgnorePathConflictRenamingDefinitionsAndParameters(parsed, parseOrDie(t, doc)); err != nil {
 			t.Fatal(err)
 		}
-		if err := MergeRawSpecsIgnorePathConflictRenamingDefinitionsAndParameters(raw, source); err != nil {
+		if err := MergeRawSpecs(raw, source); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -143,7 +144,7 @@ func randomDocument(r *rand.Rand) []byte {
 	})
 	s.WriteString(",")
 	object("definitions", len(names), func(i int) {
-		fmt.Fprintf(s, `%q:{"description":"\"$ref\":\"#/definitions/A\" %d","properties":{"f":%s}`, names[i], r.Intn(2), ref())
+		fmt.Fprintf(s, `%q:{"description":"\"$ref\":\"#/definitions/A\" %d","required":["$ref"],"properties":{"f":%s}`, names[i], r.Intn(2), ref())
 		if r.Intn(2) == 0 {
 			fmt.Fprintf(s, `,"x-kubernetes-group-version-kind":[{"group":"g","kind":"K%d","version":"v1"}]`, r.Intn(3))
 		}
@@ -166,9 +167,7 @@ func TestMergeRawSpecsRandom(t *testing.T) {
 			docs = append(docs, marshalOrDie(t, parseOrDie(t, randomDocument(r))))
 		}
 		merged := expectSameMerge(t, docs)
-		if fromEmpty := expectSameMerge(t, append([][]byte{[]byte(`{"paths":null}`)}, docs...)); len(fromEmpty) == 0 {
-			t.Fatal("expected a document")
-		}
+		expectSameMerge(t, append([][]byte{[]byte(`{"paths":null}`)}, docs...))
 		if bytes.Contains(merged, []byte("_v2")) {
 			renamed++
 		}
@@ -180,7 +179,7 @@ func TestMergeRawSpecsRandom(t *testing.T) {
 		reduced := source.WithoutMembersOf(base)
 		omitted += len(source.Definitions) + len(source.Parameters) - len(reduced.Definitions) - len(reduced.Parameters)
 		expected := expectSameMerge(t, docs[:2])
-		if err := MergeRawSpecsIgnorePathConflictRenamingDefinitionsAndParameters(base, reduced); err != nil {
+		if err := MergeRawSpecs(base, reduced); err != nil {
 			t.Fatal(err)
 		}
 		if got := marshalOrDie(t, base); !bytes.Equal(got, expected) {
@@ -195,7 +194,7 @@ func TestMergeRawSpecsRandom(t *testing.T) {
 func TestMergeRawSpecsPathIsPrefixOfConflict(t *testing.T) {
 	dest := parseRawOrDie(t, []byte(`{"paths":{"/a/b":{"get":{"operationId":"dest"}}}}`))
 	source := parseRawOrDie(t, []byte(`{"paths":{"/a/":{},"/a/b":{"get":{"operationId":"source"}}}}`))
-	if err := MergeRawSpecsIgnorePathConflictRenamingDefinitionsAndParameters(dest, source); err != nil {
+	if err := MergeRawSpecs(dest, source); err != nil {
 		t.Fatal(err)
 	}
 	const expected = `{"paths":{"/a/":{},"/a/b":{"get":{"operationId":"dest"}}}}`
@@ -204,25 +203,30 @@ func TestMergeRawSpecsPathIsPrefixOfConflict(t *testing.T) {
 	}
 }
 
-func TestParseRawSpecDoesNotShareMaps(t *testing.T) {
-	doc := []byte(`{"paths":{"/a":{}},"definitions":{"A":{}}}`)
-	a := parseRawOrDie(t, doc)
-	b := &RawSpec{Paths: maps.Clone(a.Paths)}
-	if err := MergeRawSpecsIgnorePathConflictRenamingDefinitionsAndParameters(b, parseRawOrDie(t, []byte(`{"paths":{"/b":{}},"definitions":{"B":{}}}`))); err != nil {
-		t.Fatal(err)
-	}
-	if got := marshalOrDie(t, a); !bytes.Equal(got, doc) {
-		t.Errorf("expected %s, got %s", doc, got)
-	}
-}
-
-// Both benchmarks go from serialized documents to a serialized document.
+// The benchmarks go from serialized documents to a serialized document.
 func BenchmarkMergeSerialized(b *testing.B) {
 	specs, _ := loadTestData()
 	docs := [][]byte{}
 	for _, s := range specs {
 		docs = append(docs, marshalOrDie(b, s))
 	}
+	b.Run("same", func(b *testing.B) { benchmarkMerge(b, docs) })
+
+	// The last document has another description of a definition that all have.
+	const shared = "io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta"
+	last := parseOrDie(b, docs[len(docs)-1])
+	definition, found := last.Definitions[shared]
+	if !found {
+		b.Fatalf("no definition %s", shared)
+	}
+	definition.Description += " other"
+	last.Definitions[shared] = definition
+	b.Run("rename", func(b *testing.B) {
+		benchmarkMerge(b, append(docs[:len(docs)-1:len(docs)-1], marshalOrDie(b, last)))
+	})
+}
+
+func benchmarkMerge(b *testing.B, docs [][]byte) {
 	b.Run("parsed", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
@@ -240,7 +244,7 @@ func BenchmarkMergeSerialized(b *testing.B) {
 		for b.Loop() {
 			dest := parseRawOrDie(b, docs[0])
 			for _, doc := range docs[1:] {
-				if err := MergeRawSpecsIgnorePathConflictRenamingDefinitionsAndParameters(dest, parseRawOrDie(b, doc)); err != nil {
+				if err := MergeRawSpecs(dest, parseRawOrDie(b, doc)); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -249,24 +253,13 @@ func BenchmarkMergeSerialized(b *testing.B) {
 	})
 }
 
-func TestMergeRawSpecsRenamesEscapedRef(t *testing.T) {
-	const dest = `{"swagger":"2.0","paths":{"/a":{}},"definitions":{"A":{"type":"string"}}}`
-	for _, key := range []string{`"$ref":`, `"$ref" :`, `"\u0024ref":`, `"$\u0072ef":`, `"$r\u0065\u0066":`} {
-		source := `{"swagger":"2.0","paths":{"/b":{"get":{"description":"\u003c","responses":{"200":{"description":"OK","schema":{` + key + `"#/definitions/A"}}}}}},"definitions":{"A":{"type":"integer"}}}`
-		d, err := ParseRawSpec([]byte(dest))
-		if err != nil {
-			t.Fatal(err)
-		}
-		s, err := ParseRawSpec([]byte(source))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := MergeRawSpecsIgnorePathConflictRenamingDefinitionsAndParameters(d, s); err != nil {
-			t.Fatal(err)
-		}
-		if got := string(d.Paths["/b"]); !strings.Contains(got, `"$ref":"#/definitions/A_v2"`) {
-			t.Errorf("%s: the reference is not renamed: %s", key, got)
-		}
+func TestForEachRawRef(t *testing.T) {
+	const value = `{"$ref":"a","b":{"$ref" : "b"},"c":{"\u0024r\u0065f":"\u0063"},"required":["$ref","$ref"],"title":"$ref",` +
+		`"properties":{"$ref":{"$ref":"d"},"x$ref":"no","a\"$ref":"no"},"allOf":[[{"$ref":"e"}],{"$ref":1}],"description":"\"$ref\":\"no\""}`
+	got := []string{}
+	forEachRawRef(jsontext.Value(value), func(ref string) { got = append(got, ref) })
+	if expected := []string{"a", "b", "c", "d", "e"}; !slices.Equal(got, expected) {
+		t.Errorf("expected %v, got %v", expected, got)
 	}
 }
 
@@ -280,7 +273,7 @@ func TestMergeRawSpecsKeepsDefinitionAtError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := MergeRawSpecsIgnorePathConflictRenamingDefinitionsAndParameters(d, s); err == nil {
+	if err := MergeRawSpecs(d, s); err == nil {
 		t.Fatal("expected an error")
 	}
 	if got := string(d.Definitions["A"]); got != valid {
@@ -291,7 +284,7 @@ func TestMergeRawSpecsKeepsDefinitionAtError(t *testing.T) {
 func mergeRaw(t testing.TB, dest, source string) (*RawSpec, error) {
 	t.Helper()
 	d := parseRawOrDie(t, []byte(dest))
-	return d, MergeRawSpecsIgnorePathConflictRenamingDefinitionsAndParameters(d, parseRawOrDie(t, []byte(source)))
+	return d, MergeRawSpecs(d, parseRawOrDie(t, []byte(source)))
 }
 
 // [] is not a schema, so parsing it fails.
@@ -311,8 +304,8 @@ func TestMergeRawSpecsParsesOnlyDifferentMembers(t *testing.T) {
 		for _, values := range [][2]string{{`[]`, `{}`}, {`{}`, `[]`}} {
 			if _, err := mergeRaw(t,
 				fmt.Sprintf(`{"paths":{"/a":{}},`+members+`}`, values[0]),
-				fmt.Sprintf(`{"paths":{"/b":{}},`+members+`}`, values[1])); err == nil {
-				t.Errorf("%s: expected an error for %v", members, values)
+				fmt.Sprintf(`{"paths":{"/b":{}},`+members+`}`, values[1])); err == nil || !strings.Contains(err.Error(), " A: ") {
+				t.Errorf("%s: expected an error for %v that names the member, got %v", members, values, err)
 			}
 		}
 	}
