@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/emicklei/go-restful/v3"
+	"github.com/google/gnostic-models/compiler"
 	openapi_v2 "github.com/google/gnostic-models/openapiv2"
 	"github.com/google/uuid"
 	"github.com/munnerz/goautoneg"
@@ -33,6 +34,7 @@ import (
 	"k8s.io/kube-openapi/pkg/common"
 	"k8s.io/kube-openapi/pkg/common/restfuladapter"
 	"k8s.io/kube-openapi/pkg/compressed"
+	"k8s.io/kube-openapi/pkg/internal"
 	"k8s.io/kube-openapi/pkg/validation/spec"
 )
 
@@ -135,11 +137,22 @@ func marshalOnce(swagger *spec.Swagger) cached.Value[compressed.Document] {
 }
 
 func ToProtoBinary(json []byte) ([]byte, error) {
-	document, err := openapi_v2.ParseDocument(json)
+	document, err := parseDocument(json)
+	if err != nil {
+		// For the position in the error, and for YAML.
+		if document, err = openapi_v2.ParseDocument(json); err != nil {
+			return nil, err
+		}
+	}
+	return proto.Marshal(document)
+}
+
+func parseDocument(json []byte) (*openapi_v2.Document, error) {
+	root, err := internal.JSONToYAMLNode(json)
 	if err != nil {
 		return nil, err
 	}
-	return proto.Marshal(document)
+	return openapi_v2.NewDocument(root, compiler.NewContextWithExtensions("$root", root, nil, nil))
 }
 
 // RegisterOpenAPIVersionedService registers a handler to provide access to provided swagger spec.
