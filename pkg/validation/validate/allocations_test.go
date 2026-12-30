@@ -35,6 +35,8 @@ func BenchmarkValidate(b *testing.B) {
 }
 
 func TestSchemaValidator_Allocations(t *testing.T) {
+	defer func(debug bool) { Debug = debug }(Debug)
+	Debug = false // the arguments of the log are allocations
 	allocations := func(schema *spec.Schema, data interface{}) float64 {
 		return testing.AllocsPerRun(100, func() {
 			NewSchemaValidator(schema, nil, "", strfmt.Default).Validate(data)
