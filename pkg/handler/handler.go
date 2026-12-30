@@ -17,9 +17,6 @@ limitations under the License.
 package handler
 
 import (
-	"bytes"
-	"crypto/sha512"
-	"fmt"
 	"net/http"
 	"strconv"
 	"time"
@@ -35,7 +32,7 @@ import (
 	"k8s.io/kube-openapi/pkg/cached"
 	"k8s.io/kube-openapi/pkg/common"
 	"k8s.io/kube-openapi/pkg/common/restfuladapter"
-	"k8s.io/kube-openapi/pkg/internal/third_party/gziphandler"
+	"k8s.io/kube-openapi/pkg/compressed"
 	"k8s.io/kube-openapi/pkg/validation/spec"
 )
 
@@ -45,87 +42,95 @@ const (
 	subTypeJSON               = "json"
 )
 
-func computeETag(data []byte) string {
-	if data == nil {
-		return ""
-	}
-	return fmt.Sprintf("%X", sha512.Sum512(data))
-}
-
 type timedSpec struct {
-	spec         []byte
+	spec         compressed.Document
 	lastModified time.Time
 }
 
 // OpenAPIService is the service responsible for serving OpenAPI spec. It has
 // the ability to safely change the spec while serving it.
 type OpenAPIService struct {
-	// serialized is the JSON of the spec. The service holds no parsed spec: it
+	// serialized is the JSON of the spec, compressed. The service holds no parsed spec: it
 	// takes several times the memory of its JSON.
-	serialized cached.LastSuccess[[]byte]
+	serialized cached.LastSuccess[compressed.Document]
 	jsonCache  cached.Value[timedSpec]
 	protoCache cached.Value[timedSpec]
 }
 
 // NewOpenAPIService builds an OpenAPIService starting with the given spec.
 func NewOpenAPIService(swagger *spec.Swagger) *OpenAPIService {
-	return newOpenAPIService(marshalOnce(swagger))
+	return NewOpenAPIServiceDocumentLazy(marshalOnce(swagger))
 }
 
 // NewOpenAPIServiceLazy builds an OpenAPIService from lazy spec.
 func NewOpenAPIServiceLazy(swagger cached.Value[*spec.Swagger]) *OpenAPIService {
-	return newOpenAPIService(marshalLazy(swagger))
+	return NewOpenAPIServiceDocumentLazy(marshalLazy(swagger))
 }
 
-func newOpenAPIService(json cached.Value[[]byte]) *OpenAPIService {
+// NewOpenAPIServiceDocumentLazy builds an OpenAPIService from a lazy document.
+// See UpdateDocumentLazy.
+func NewOpenAPIServiceDocumentLazy(document cached.Value[compressed.Document]) *OpenAPIService {
 	o := &OpenAPIService{}
-	o.serialized.Store(json)
+	o.UpdateDocumentLazy(document)
 
-	o.jsonCache = cached.Transform[[]byte](func(json []byte, etag string, err error) (timedSpec, string, error) {
+	o.jsonCache = cached.Transform[compressed.Document](func(json compressed.Document, etag string, err error) (timedSpec, string, error) {
 		if err != nil {
 			return timedSpec{}, "", err
 		}
-		return timedSpec{spec: json, lastModified: time.Now()}, computeETag(json), nil
+		return timedSpec{spec: json, lastModified: time.Now()}, json.SHA512(), nil
 	}, &o.serialized)
 	o.protoCache = cached.Transform(func(ts timedSpec, etag string, err error) (timedSpec, string, error) {
 		if err != nil {
 			return timedSpec{}, "", err
 		}
-		proto, err := ToProtoBinary(ts.spec)
+		json, err := ts.spec.Bytes()
+		if err != nil {
+			return timedSpec{}, "", err
+		}
+		proto, err := ToProtoBinary(json)
 		if err != nil {
 			return timedSpec{}, "", err
 		}
 		// We can re-use the same etag as json because of the Vary header.
-		return timedSpec{spec: proto, lastModified: ts.lastModified}, etag, nil
+		return timedSpec{spec: compressed.New(proto), lastModified: ts.lastModified}, etag, nil
 	}, o.jsonCache)
 	return o
 }
 
 func (o *OpenAPIService) UpdateSpec(swagger *spec.Swagger) error {
-	o.serialized.Store(marshalOnce(swagger))
+	o.UpdateDocumentLazy(marshalOnce(swagger))
 	return nil
 }
 
 func (o *OpenAPIService) UpdateSpecLazy(swagger cached.Value[*spec.Swagger]) {
-	o.serialized.Store(marshalLazy(swagger))
+	o.UpdateDocumentLazy(marshalLazy(swagger))
 }
 
-func marshalLazy(swagger cached.Value[*spec.Swagger]) cached.Value[[]byte] {
-	return cached.Transform(func(swagger *spec.Swagger, etag string, err error) ([]byte, string, error) {
+// UpdateDocumentLazy replaces the served spec with JSON that is compressed
+// already. A value without an error must not be the zero Document.
+func (o *OpenAPIService) UpdateDocumentLazy(document cached.Value[compressed.Document]) {
+	o.serialized.Store(document)
+}
+
+// marshalLazy compresses in the same step: a value between the two would hold
+// the JSON.
+func marshalLazy(swagger cached.Value[*spec.Swagger]) cached.Value[compressed.Document] {
+	return cached.Transform(func(swagger *spec.Swagger, etag string, err error) (compressed.Document, string, error) {
 		if err != nil {
-			return nil, "", err
+			return compressed.Document{}, "", err
 		}
 		json, err := swagger.MarshalJSON()
 		if err != nil {
 			// The service hides the error if it has an older document to serve.
 			klog.Errorf("Error serializing the OpenAPI v2 spec: %v", err)
+			return compressed.Document{}, "", err
 		}
-		return json, etag, err
+		return compressed.New(json), etag, nil
 	}, swagger)
 }
 
 // marshalOnce releases swagger when it is serialized.
-func marshalOnce(swagger *spec.Swagger) cached.Value[[]byte] {
+func marshalOnce(swagger *spec.Swagger) cached.Value[compressed.Document] {
 	return cached.Once(marshalLazy(cached.Static(swagger, uuid.New().String())))
 }
 
@@ -159,7 +164,7 @@ func (o *OpenAPIService) RegisterOpenAPIVersionedService(servePath string, handl
 		{"application", subTypeProtobuf, "application/" + subTypeProtobuf, o.protoCache},
 	}
 
-	handler.Handle(servePath, gziphandler.GzipHandler(http.HandlerFunc(
+	handler.Handle(servePath, http.HandlerFunc(
 		func(w http.ResponseWriter, r *http.Request) {
 			decipherableFormats := r.Header.Get("Accept")
 			if decipherableFormats == "" {
@@ -180,7 +185,7 @@ func (o *OpenAPIService) RegisterOpenAPIVersionedService(servePath string, handl
 					if err != nil {
 						klog.Errorf("Error in OpenAPI handler: %s", err)
 						// only return a 503 if we have no older cache data to serve
-						if ts.spec == nil {
+						if ts.spec.IsZero() {
 							w.WriteHeader(http.StatusServiceUnavailable)
 							return
 						}
@@ -190,8 +195,8 @@ func (o *OpenAPIService) RegisterOpenAPIVersionedService(servePath string, handl
 
 					// ETag must be enclosed in double quotes: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/ETag
 					w.Header().Set("Etag", strconv.Quote(etag))
-					// ServeContent will take care of caching using eTag.
-					http.ServeContent(w, r, servePath, ts.lastModified, bytes.NewReader(ts.spec))
+					// Serve will take care of caching using eTag.
+					ts.spec.Serve(w, r, ts.lastModified)
 					return
 				}
 			}
@@ -199,7 +204,7 @@ func (o *OpenAPIService) RegisterOpenAPIVersionedService(servePath string, handl
 			w.WriteHeader(406)
 			return
 		}),
-	))
+	)
 }
 
 // BuildAndRegisterOpenAPIVersionedService builds the spec and registers a handler to provide access to it.

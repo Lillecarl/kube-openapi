@@ -17,8 +17,6 @@ limitations under the License.
 package handler3
 
 import (
-	"bytes"
-	"crypto/sha512"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -37,6 +35,7 @@ import (
 	"k8s.io/klog/v2"
 	"k8s.io/kube-openapi/pkg/cached"
 	"k8s.io/kube-openapi/pkg/common"
+	"k8s.io/kube-openapi/pkg/compressed"
 	"k8s.io/kube-openapi/pkg/spec3"
 )
 
@@ -68,51 +67,58 @@ func ToV3ProtoBinary(json []byte) ([]byte, error) {
 }
 
 type timedSpec struct {
-	spec         []byte
+	spec         compressed.Document
 	lastModified time.Time
 }
 
 // This type is protected by the lock on OpenAPIService.
 type openAPIV3Group struct {
-	// serialized is the JSON of the spec. The service holds no parsed spec: it
+	// serialized is the JSON of the spec, compressed. The service holds no parsed spec: it
 	// takes several times the memory of its JSON.
-	serialized cached.LastSuccess[[]byte]
+	serialized cached.LastSuccess[compressed.Document]
 	pbCache    cached.Value[timedSpec]
 	jsonCache  cached.Value[timedSpec]
 }
 
 func newOpenAPIV3Group() *openAPIV3Group {
 	o := &openAPIV3Group{}
-	o.jsonCache = cached.Transform[[]byte](func(json []byte, etag string, err error) (timedSpec, string, error) {
+	o.jsonCache = cached.Transform[compressed.Document](func(json compressed.Document, etag string, err error) (timedSpec, string, error) {
 		if err != nil {
 			return timedSpec{}, "", err
 		}
-		return timedSpec{spec: json, lastModified: time.Now()}, computeETag(json), nil
+		return timedSpec{spec: json, lastModified: time.Now()}, json.SHA512(), nil
 	}, &o.serialized)
 	o.pbCache = cached.Transform(func(ts timedSpec, etag string, err error) (timedSpec, string, error) {
 		if err != nil {
 			return timedSpec{}, "", err
 		}
-		proto, err := ToV3ProtoBinary(ts.spec)
+		json, err := ts.spec.Bytes()
 		if err != nil {
 			return timedSpec{}, "", err
 		}
-		return timedSpec{spec: proto, lastModified: ts.lastModified}, etag, nil
+		proto, err := ToV3ProtoBinary(json)
+		if err != nil {
+			return timedSpec{}, "", err
+		}
+		return timedSpec{spec: compressed.New(proto), lastModified: ts.lastModified}, etag, nil
 	}, o.jsonCache)
 	return o
 }
 
-func marshalLazy(openapi cached.Value[*spec3.OpenAPI]) cached.Value[[]byte] {
-	return cached.Transform(func(openapi *spec3.OpenAPI, etag string, err error) ([]byte, string, error) {
+// marshalLazy compresses in the same step: a value between the two would hold
+// the JSON.
+func marshalLazy(openapi cached.Value[*spec3.OpenAPI]) cached.Value[compressed.Document] {
+	return cached.Transform(func(openapi *spec3.OpenAPI, etag string, err error) (compressed.Document, string, error) {
 		if err != nil {
-			return nil, "", err
+			return compressed.Document{}, "", err
 		}
 		json, err := json.Marshal(openapi)
 		if err != nil {
 			// The service hides the error if it has an older document to serve.
 			klog.Errorf("Error serializing the OpenAPI v3 spec: %v", err)
+			return compressed.Document{}, "", err
 		}
-		return json, etag, err
+		return compressed.New(json), etag, nil
 	}, openapi)
 }
 
@@ -124,13 +130,6 @@ type OpenAPIService struct {
 	v3Schema map[string]*openAPIV3Group
 
 	discoveryCache cached.LastSuccess[timedSpec]
-}
-
-func computeETag(data []byte) string {
-	if data == nil {
-		return ""
-	}
-	return fmt.Sprintf("%X", sha512.Sum512(data))
 }
 
 func constructServerRelativeURL(gvString, etag string) string {
@@ -169,35 +168,36 @@ func (o *OpenAPIService) buildDiscoveryCacheLocked() cached.Value[timedSpec] {
 		if err != nil {
 			return timedSpec{}, "", err
 		}
-		return timedSpec{spec: j, lastModified: time.Now()}, computeETag(j), nil
+		document := compressed.New(j)
+		return timedSpec{spec: document, lastModified: time.Now()}, document.SHA512(), nil
 	}, caches)
 }
 
-func (o *OpenAPIService) getSingleGroupBytes(getType string, group string) ([]byte, string, time.Time, error) {
+func (o *OpenAPIService) getSingleGroupSpec(getType string, group string) (timedSpec, string, error) {
 	o.mutex.Lock()
 	defer o.mutex.Unlock()
 	v, ok := o.v3Schema[group]
 	if !ok {
-		return nil, "", time.Now(), fmt.Errorf("Cannot find CRD group %s", group)
+		return timedSpec{}, "", fmt.Errorf("Cannot find CRD group %s", group)
 	}
 	switch getType {
 	case subTypeJSON:
-		ts, etag, err := v.jsonCache.Get()
-		return ts.spec, etag, ts.lastModified, err
+		return v.jsonCache.Get()
 	case subTypeProtobuf, subTypeProtobufDeprecated:
-		ts, etag, err := v.pbCache.Get()
-		return ts.spec, etag, ts.lastModified, err
+		return v.pbCache.Get()
 	default:
-		return nil, "", time.Now(), fmt.Errorf("Invalid accept clause %s", getType)
+		return timedSpec{}, "", fmt.Errorf("Invalid accept clause %s", getType)
 	}
 }
 
 // UpdateGroupVersionLazy adds or updates an existing group with the new cached.
 func (o *OpenAPIService) UpdateGroupVersionLazy(group string, openapi cached.Value[*spec3.OpenAPI]) {
-	o.updateGroupVersion(group, marshalLazy(openapi))
+	o.UpdateGroupVersionDocumentLazy(group, marshalLazy(openapi))
 }
 
-func (o *OpenAPIService) updateGroupVersion(group string, json cached.Value[[]byte]) {
+// UpdateGroupVersionDocumentLazy adds or updates a group with JSON that is
+// compressed already. A value without an error must not be the zero Document.
+func (o *OpenAPIService) UpdateGroupVersionDocumentLazy(group string, document cached.Value[compressed.Document]) {
 	o.mutex.Lock()
 	defer o.mutex.Unlock()
 	if _, ok := o.v3Schema[group]; !ok {
@@ -205,12 +205,12 @@ func (o *OpenAPIService) updateGroupVersion(group string, json cached.Value[[]by
 		// Since there is a new item, we need to re-build the cache map.
 		o.discoveryCache.Store(o.buildDiscoveryCacheLocked())
 	}
-	o.v3Schema[group].serialized.Store(json)
+	o.v3Schema[group].serialized.Store(document)
 }
 
 func (o *OpenAPIService) UpdateGroupVersion(group string, openapi *spec3.OpenAPI) {
 	// Once releases openapi when it is serialized.
-	o.updateGroupVersion(group, cached.Once(marshalLazy(cached.Static(openapi, uuid.New().String()))))
+	o.UpdateGroupVersionDocumentLazy(group, cached.Once(marshalLazy(cached.Static(openapi, uuid.New().String()))))
 }
 
 func (o *OpenAPIService) DeleteGroupVersion(group string) {
@@ -230,7 +230,7 @@ func (o *OpenAPIService) HandleDiscovery(w http.ResponseWriter, r *http.Request)
 	}
 	w.Header().Set("Etag", strconv.Quote(etag))
 	w.Header().Set("Content-Type", "application/json")
-	http.ServeContent(w, r, "/openapi/v3", ts.lastModified, bytes.NewReader(ts.spec))
+	ts.spec.Serve(w, r, ts.lastModified)
 }
 
 func (o *OpenAPIService) HandleGroupVersion(w http.ResponseWriter, r *http.Request) {
@@ -266,7 +266,7 @@ func (o *OpenAPIService) HandleGroupVersion(w http.ResponseWriter, r *http.Reque
 			if clause.SubType != accepts.SubType && clause.SubType != "*" {
 				continue
 			}
-			data, etag, lastModified, err := o.getSingleGroupBytes(accepts.SubType, group)
+			ts, etag, err := o.getSingleGroupSpec(accepts.SubType, group)
 			if err != nil {
 				return
 			}
@@ -293,7 +293,7 @@ func (o *OpenAPIService) HandleGroupVersion(w http.ResponseWriter, r *http.Reque
 				// effectively indicating that the cache never expires.
 				w.Header().Set("Expires", time.Now().AddDate(1, 0, 0).Format(time.RFC1123))
 			}
-			http.ServeContent(w, r, "", lastModified, bytes.NewReader(data))
+			ts.spec.Serve(w, r, ts.lastModified)
 			return
 		}
 	}
