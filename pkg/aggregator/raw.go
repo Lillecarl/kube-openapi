@@ -27,6 +27,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 
 	"k8s.io/kube-openapi/pkg/schemamutation"
 	"k8s.io/kube-openapi/pkg/validation/spec"
@@ -37,14 +38,15 @@ import (
 // documents, which costs a fraction of the time and memory of merging
 // spec.Swagger objects and serializing the result.
 //
-// Members are expected in the form in which spec.Swagger marshals them.
-// Members in another form are merged correctly, but served as they are.
+// Members are expected in the form in which spec.Swagger marshals them, with
+// references of the form #/definitions/NAME and #/parameters/NAME. Members in
+// another form are served as they are.
 type RawSpec struct {
 	// Root holds the document without its paths, definitions and parameters.
 	Root spec.Swagger
 
 	// Paths is nil if the document has none. Extensions of the paths object
-	// are not kept, as in a merge of spec.Swagger objects.
+	// are not kept.
 	Paths       map[string]jsontext.Value
 	Definitions map[string]jsontext.Value
 	Parameters  map[string]jsontext.Value
@@ -151,31 +153,37 @@ func (s *RawSpec) MarshalJSON() ([]byte, error) {
 // A member is only left out if base also has everything that it references:
 // otherwise the merge can rename a definition that it references, and has to
 // rename the member as well.
+//
+// The result still references all bytes of s. Marshal it to release them.
 func (s *RawSpec) WithoutMembersOf(base *RawSpec) *RawSpec {
 	shared := map[string]bool{}
-	for name, value := range s.Definitions {
-		shared[definitionPrefix+name] = bytes.Equal(base.Definitions[name], value)
+	referencedBy := map[string][]string{}
+	var different []string
+	compare := func(prefix string, members, baseMembers map[string]jsontext.Value) {
+		for name, value := range members {
+			member := prefix + name
+			if !bytes.Equal(baseMembers[name], value) {
+				different = append(different, member)
+				continue
+			}
+			shared[member] = true
+			forEachRawRef(value, func(ref string) {
+				referencedBy[ref] = append(referencedBy[ref], member)
+			})
+		}
 	}
-	for name, value := range s.Parameters {
-		shared[parameterPrefix+name] = bytes.Equal(base.Parameters[name], value)
-	}
-	for changed := true; changed; {
-		changed = false
-		check := func(prefix string, members map[string]jsontext.Value) {
-			for name, value := range members {
-				if !shared[prefix+name] {
-					continue
-				}
-				forEachRawRef(value, func(ref string) {
-					if known, found := shared[ref]; found && !known {
-						shared[prefix+name] = false
-						changed = true
-					}
-				})
+	compare(definitionPrefix, s.Definitions, base.Definitions)
+	compare(parameterPrefix, s.Parameters, base.Parameters)
+	for len(different) > 0 {
+		last := len(different) - 1
+		member := different[last]
+		different = different[:last]
+		for _, user := range referencedBy[member] {
+			if shared[user] {
+				delete(shared, user)
+				different = append(different, user)
 			}
 		}
-		check(definitionPrefix, s.Definitions)
-		check(parameterPrefix, s.Parameters)
 	}
 
 	remaining := func(prefix string, members map[string]jsontext.Value) map[string]jsontext.Value {
@@ -267,7 +275,8 @@ func appendMember(out []byte, name string, value jsontext.Value) ([]byte, error)
 // bytes in both documents, and members that reference something renamed. So it
 // accepts an invalid x-kubernetes-group-version-kind if both have the same.
 //
-// The destination is mutated, the source is not.
+// The destination is mutated, the source is not. After an error the destination
+// can have a part of the source.
 func MergeRawSpecsIgnorePathConflictRenamingDefinitionsAndParameters(dest, source *RawSpec) error {
 	if source.Paths == nil {
 		return nil
@@ -289,8 +298,8 @@ func MergeRawSpecsIgnorePathConflictRenamingDefinitionsAndParameters(dest, sourc
 	}
 
 	var parseErr error
-	renames := conflictRenames(dest.Definitions, source.Definitions, func(a, b *jsontext.Value) bool {
-		return equalRaw(a, b, deepEqualDefinitionsModuloGVKs, &parseErr)
+	renames := conflictRenames(dest.Definitions, source.Definitions, func(member *jsontext.Value) func(*jsontext.Value) bool {
+		return equalToRaw(*member, deepEqualDefinitionsModuloGVKs, &parseErr)
 	})
 	if parseErr != nil {
 		return parseErr
@@ -300,8 +309,8 @@ func MergeRawSpecsIgnorePathConflictRenamingDefinitionsAndParameters(dest, sourc
 		return err
 	}
 
-	renames = conflictRenames(dest.Parameters, source.Parameters, func(a, b *jsontext.Value) bool {
-		return equalRaw(a, b, func(a, b *spec.Parameter) bool { return reflect.DeepEqual(a, b) }, &parseErr)
+	renames = conflictRenames(dest.Parameters, source.Parameters, func(member *jsontext.Value) func(*jsontext.Value) bool {
+		return equalToRaw(*member, func(a, b *spec.Parameter) bool { return reflect.DeepEqual(a, b) }, &parseErr)
 	})
 	if parseErr != nil {
 		return parseErr
@@ -339,21 +348,33 @@ func MergeRawSpecsIgnorePathConflictRenamingDefinitionsAndParameters(dest, sourc
 	return nil
 }
 
-func equalRaw[T any](a, b *jsontext.Value, equal func(a, b *T) bool, parseErr *error) bool {
-	if bytes.Equal(*a, *b) {
-		return true
+// equalToRaw returns a function that compares other members with member, which
+// is parsed at most once. If a member cannot be parsed, the function sets
+// parseErr and returns true, which ends a search.
+func equalToRaw[T any](member jsontext.Value, equal func(a, b *T) bool, parseErr *error) func(*jsontext.Value) bool {
+	parse := func(value jsontext.Value) *T {
+		parsed := new(T)
+		if err := jsonv2.Unmarshal(value, parsed); err != nil {
+			*parseErr = err
+		}
+		return parsed
 	}
-	var parsedA, parsedB T
-	if err := unmarshalBoth(*a, &parsedA, *b, &parsedB); err != nil {
-		*parseErr = err
-		return true
+	parsedMember := sync.OnceValue(func() *T { return parse(member) })
+	return func(other *jsontext.Value) bool {
+		if bytes.Equal(member, *other) {
+			return true
+		}
+		a, b := parse(*other), parsedMember()
+		return *parseErr != nil || equal(a, b)
 	}
-	return equal(&parsedA, &parsedB)
 }
 
 func mergeRawGVKs(a, b jsontext.Value) (jsontext.Value, error) {
 	var parsedA, parsedB spec.Schema
-	if err := unmarshalBoth(a, &parsedA, b, &parsedB); err != nil {
+	if err := jsonv2.Unmarshal(a, &parsedA); err != nil {
+		return nil, err
+	}
+	if err := jsonv2.Unmarshal(b, &parsedB); err != nil {
 		return nil, err
 	}
 	merged, changed, err := mergedGVKs(&parsedA, &parsedB)
@@ -365,13 +386,6 @@ func mergeRawGVKs(a, b jsontext.Value) (jsontext.Value, error) {
 	}
 	parsedA.Extensions[gvkKey] = merged
 	return parsedA.MarshalJSON()
-}
-
-func unmarshalBoth(a jsontext.Value, parsedA any, b jsontext.Value, parsedB any) error {
-	if err := jsonv2.Unmarshal(a, parsedA); err != nil {
-		return err
-	}
-	return jsonv2.Unmarshal(b, parsedB)
 }
 
 // replaceRawPaths returns s with a subset of its paths, and without the
@@ -414,10 +428,11 @@ func usedRawDefinitions(s *RawSpec) map[string]bool {
 	return used
 }
 
-// forEachRawRef calls fn for the value of each "$ref" member at any depth. A
-// JSON string cannot contain a match, because its quotes are escaped. Examples
-// and extensions can: a "$ref" in them counts as a reference. This matters only
-// for a definition that no schema uses, which can be kept or left out.
+// forEachRawRef calls fn for the value of each "$ref" member at any depth. It
+// finds each reference that a walk over the parsed value finds, and more: a
+// "$ref" in an example, in an extension or in the dependencies of a schema, and
+// a name that ends with "$ref. So a definition that a path uses is never left
+// out. Only a definition that no path uses can reference one that is left out.
 func forEachRawRef(value jsontext.Value, fn func(ref string)) {
 	const name = `"$ref"`
 	if hasEscapedRefChar(value) {
