@@ -2451,6 +2451,23 @@ func TestMergeSpecsGVKsDoesNotMutateSource(t *testing.T) {
 	}
 }
 
+func TestMergeSpecsRenameDoesNotMutateSourceParameters(t *testing.T) {
+	parse := func(path, definitionType string) *spec.Swagger {
+		s := &spec.Swagger{}
+		if err := s.UnmarshalJSON([]byte(fmt.Sprintf(`{"paths":{%q:{"parameters":[{"in":"query","name":"p","type":"array","items":{"$ref":"#/definitions/A"}}]}},"definitions":{"A":{"type":%q}}}`, path, definitionType))); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	dest, source := parse("/a", "string"), parse("/b", "integer")
+	if err := MergeSpecs(dest, source); err != nil {
+		t.Fatal(err)
+	}
+	items := dest.Paths.Paths["/b"].Parameters[0].Items
+	assert.Equal(t, "#/definitions/A_v2", items.Ref.String())
+	assert.Equal(t, parse("/b", "integer"), source, "unexpected mutation of the source")
+}
+
 func TestDeepEqualDefinitionsModuloGVKs(t *testing.T) {
 	tests := []struct {
 		name  string
