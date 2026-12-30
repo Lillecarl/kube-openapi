@@ -29,8 +29,10 @@ func TestSchemaValidator_MatchCount(t *testing.T) {
 		errors     []string
 	}{
 		{name: "no type", schema: &spec.Schema{}, value: "a", matchCount: 5},
+		{name: "format without type", schema: &spec.Schema{SchemaProps: spec.SchemaProps{Format: "date"}}, value: true, matchCount: 5, errors: []string{`path in body must be of type date: ""`}},
 		{name: "string", schema: typed("string"), value: "a", matchCount: 7},
 		{name: "integer", schema: typed("integer"), value: int64(1), matchCount: 8},
+		{name: "unsigned integer", schema: typed("integer"), value: uint64(1), matchCount: 8},
 		{name: "number", schema: typed("number"), value: 1.5, matchCount: 8},
 		{name: "boolean", schema: typed("boolean"), value: true, matchCount: 6},
 		{name: "array", schema: typed("array"), value: []interface{}{"a"}, matchCount: 8},
