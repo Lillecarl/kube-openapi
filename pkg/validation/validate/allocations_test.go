@@ -1,6 +1,7 @@
 package validate
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 
@@ -55,6 +56,7 @@ func TestSchemaValidator_Allocations(t *testing.T) {
 
 func TestSchemaValidator_SetPath(t *testing.T) {
 	number := spec.Schema{SchemaProps: spec.SchemaProps{Type: []string{"number"}}}
+	values := []interface{}{"text", json.Number("text")}
 	for name, schema := range map[string]*spec.Schema{
 		"itself": &number,
 		"allOf":  {SchemaProps: spec.SchemaProps{AllOf: []spec.Schema{number}}},
@@ -64,10 +66,12 @@ func TestSchemaValidator_SetPath(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			validator := NewSchemaValidator(schema, nil, "first", strfmt.Default)
 			validator.SetPath("second")
-			result := validator.Validate("text")
-			assert.True(t, result.HasErrors())
-			for _, err := range result.Errors {
-				assert.Contains(t, err.Error(), "second")
+			for _, value := range values {
+				result := validator.Validate(value)
+				assert.True(t, result.HasErrors())
+				for _, err := range result.Errors {
+					assert.Contains(t, err.Error(), "second")
+				}
 			}
 		})
 	}

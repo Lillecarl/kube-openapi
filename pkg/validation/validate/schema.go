@@ -185,7 +185,7 @@ func (s *SchemaValidator) Validate(data interface{}) *Result {
 	}
 
 	// There is a SchemaValidator for each value, so it builds only the validators
-	// that apply to the value. As concrete types they stay on the stack.
+	// that apply to the value. As concrete types most of them stay on the stack.
 	if len(s.Schema.Type) > 0 || s.Schema.Format != "" {
 		result.Merge(s.typeValidator().Validate(d))
 		result.Inc()
