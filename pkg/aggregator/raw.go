@@ -303,7 +303,7 @@ func MergeRawSpecs(dest, source *RawSpec) error {
 	}
 
 	var parseErr error
-	renames := conflictRenames(dest.Definitions, source.Definitions, func(name string, member *jsontext.Value) func(*jsontext.Value) bool {
+	renames := conflictRenames(dest.Definitions, source.Definitions, true, func(name string, member *jsontext.Value) func(*jsontext.Value) bool {
 		return equalToRaw("definition "+name, *member, deepEqualDefinitionsModuloGVKs, &parseErr)
 	})
 	if parseErr != nil {
@@ -314,7 +314,7 @@ func MergeRawSpecs(dest, source *RawSpec) error {
 		return err
 	}
 
-	renames = conflictRenames(dest.Parameters, source.Parameters, func(name string, member *jsontext.Value) func(*jsontext.Value) bool {
+	renames = conflictRenames(dest.Parameters, source.Parameters, true, func(name string, member *jsontext.Value) func(*jsontext.Value) bool {
 		return equalToRaw("parameter "+name, *member, func(a, b *spec.Parameter) bool { return reflect.DeepEqual(a, b) }, &parseErr)
 	})
 	if parseErr != nil {

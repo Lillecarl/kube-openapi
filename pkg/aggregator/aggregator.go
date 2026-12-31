@@ -231,7 +231,7 @@ func mergeSpecs(dest, source *spec.Swagger, renameModelConflicts, renameParamete
 	}
 
 	// Check for model conflicts and rename to make definitions conflict-free (modulo different GVKs)
-	renames := conflictRenames(dest.Definitions, source.Definitions, func(_ string, member *spec.Schema) func(*spec.Schema) bool {
+	renames := conflictRenames(dest.Definitions, source.Definitions, renameModelConflicts, func(_ string, member *spec.Schema) func(*spec.Schema) bool {
 		return func(other *spec.Schema) bool { return deepEqualDefinitionsModuloGVKs(other, member) }
 	})
 	if !renameModelConflicts {
@@ -242,7 +242,7 @@ func mergeSpecs(dest, source *spec.Swagger, renameModelConflicts, renameParamete
 	source = renameDefinitions(source, renames)
 
 	// Check for parameter conflicts and rename to make parameters conflict-free
-	renames = conflictRenames(dest.Parameters, source.Parameters, func(_ string, member *spec.Parameter) func(*spec.Parameter) bool {
+	renames = conflictRenames(dest.Parameters, source.Parameters, renameParameterConflicts, func(_ string, member *spec.Parameter) func(*spec.Parameter) bool {
 		return func(other *spec.Parameter) bool { return reflect.DeepEqual(other, member) }
 	})
 	if !renameParameterConflicts {
@@ -300,7 +300,11 @@ func mergeSpecs(dest, source *spec.Swagger, renameModelConflicts, renameParamete
 // name as a different member of dest. A new name can be that of an equal member
 // of dest which was renamed before. equalTo returns the comparison with a member
 // of source, which can be compared with many members of dest.
-func conflictRenames[M ~map[string]V, V any](dest, source M, equalTo func(name string, member *V) func(other *V) bool) map[string]string {
+//
+// If rename is false, the caller turns any conflict into an error, so the search
+// for a free name is a waste: the result then holds only the first conflicting
+// name, with that name as the unused value.
+func conflictRenames[M ~map[string]V, V any](dest, source M, rename bool, equalTo func(name string, member *V) func(other *V) bool) map[string]string {
 	usedNames := map[string]bool{}
 	for k := range dest {
 		usedNames[k] = true
@@ -315,6 +319,10 @@ LOOP:
 		equal := equalTo(k, &v)
 		if equal(&existing) {
 			continue
+		}
+		if !rename {
+			renames[k] = k
+			return renames
 		}
 
 		// Reuse a previously renamed member if one exists
