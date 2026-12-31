@@ -2551,3 +2551,41 @@ func TestDeepEqualDefinitionsModuloGVKs(t *testing.T) {
 		})
 	}
 }
+
+func TestConflictRenamesRejectsEarlyWithoutRename(t *testing.T) {
+	// The destination holds the conflicting name and 49 occupied suffixes.
+	dest := map[string]int{"a": 0}
+	for i := 2; i <= 50; i++ {
+		dest[fmt.Sprintf("a_v%d", i)] = i
+	}
+	source := map[string]int{"a": 1} // same name, different member
+
+	comparisons := 0
+	equalTo := func(_ string, member *int) func(*int) bool {
+		return func(other *int) bool {
+			comparisons++
+			return *other == *member
+		}
+	}
+
+	// Without renaming the merge fails on the first conflict, so there is no
+	// search over the occupied suffixes: one comparison and the conflicting name.
+	comparisons = 0
+	renames := conflictRenames(dest, source, false, equalTo)
+	if comparisons != 1 {
+		t.Errorf("rejection compared %d members, want 1", comparisons)
+	}
+	if _, ok := renames["a"]; !ok || len(renames) != 1 {
+		t.Errorf("renames = %v, want only the conflicting name a", renames)
+	}
+
+	// With renaming the search walks the occupied suffixes to the first free name.
+	comparisons = 0
+	renames = conflictRenames(dest, source, true, equalTo)
+	if comparisons <= 1 {
+		t.Errorf("renaming compared %d members, want the suffix search to run", comparisons)
+	}
+	if got := renames["a"]; got != "a_v51" {
+		t.Errorf("renamed to %q, want a_v51", got)
+	}
+}
